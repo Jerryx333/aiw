@@ -1,9 +1,11 @@
 #!/bin/bash
-# 用途：编译准入。agent 会话把本目录放在 PATH 最前，swift build/test、xcodebuild 构建、
+# 用途：编译/测试准入。agent 会话把本目录放在 PATH 最前，swift build/test、xcodebuild 构建、
 # go build/test/vet/install 和 go tool <x> build（如 mygo 打包）先排 aiw slot 的全机名额
 # （内存压力高时等），并把并行编译数限到核数一半，再交给真正的命令；
 # 其余子命令（swift run、go run/version/env、xcodebuild -version 等）直接放行。
-# 运行：通过 shims/swift、shims/xcodebuild、shims/go 三个链接调用；AIW_BUILD_GATE=0 关闭，
+# npm/pnpm test、t、tst、run/run-script test* 和 pytest 测试也排队，不补并行参数。
+# node --test 直接调用不经准入（不包装高频 node 命令）。
+# 运行：通过 shims/swift、xcodebuild、go、npm、pnpm、pytest 链接调用；AIW_BUILD_GATE=0 关闭，
 # AIW_BUILD_JOBS 改并行编译数。已持有名额（AIW_SLOT_HELD=1，如 aiw 验收、aiw slot 里）不再排队。
 set -u
 here="$(cd "$(dirname "$0")" && pwd -P)"
@@ -16,12 +18,31 @@ for entry in "${entries[@]}"; do
   [ -n "$entry" ] && [ "$(cd "$entry" 2>/dev/null && pwd -P)" = "$here" ] && continue
   path="${path:+$path:}$entry"
 done
-export PATH="$path"
-real="$(command -v "$name")" || { echo "$name: command not found" >&2; exit 127; }
+real="$(PATH="$path" command -v "$name")" || { echo "$name: command not found" >&2; exit 127; }
+
+# command -v 可能返回相对 PATH 项；转成绝对路径，执行时保留原 PATH。
+real="$(cd "$(dirname "$real")" && pwd -P)/$(basename "$real")"
 
 heavy=0
 jobs_flag=""
 case "$name" in
+  npm|pnpm)
+    verb=""
+    for arg in "$@"; do
+      case "$arg" in -*) continue ;; esac
+      if [ -z "$verb" ]; then
+        verb="$arg"
+        case "$verb" in test|t|tst) heavy=1; break ;; run|run-script) continue ;; *) break ;; esac
+      else
+        case "$arg" in test*) heavy=1 ;; esac
+        break
+      fi
+    done ;;
+  pytest)
+    heavy=1
+    for arg in "$@"; do
+      case "$arg" in --version|-h|--help|--co|--collect-only|--fixtures) heavy=0 ;; esac
+    done ;;
   swift)
     case "${1-}" in build|test) heavy=1; jobs_flag="--jobs" ;; esac ;;
   xcodebuild)

@@ -12,6 +12,7 @@ from platform_lock import acquire_lock
 import json
 import math
 import os
+import re
 from pathlib import Path
 import shlex
 import signal
@@ -107,8 +108,105 @@ def pressure_level():
             "AIW_SLOT_PRESSURE_CMD", "sysctl -n kern.memorystatus_vm_pressure_level"))
         result = subprocess.run(command, capture_output=True, text=True, timeout=1)
         return int(result.stdout.strip()) if result.returncode == 0 else 1
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
         return 1
+
+
+def read_signal(variable, default):
+    try:
+        result = subprocess.run(shlex.split(os.environ.get(variable, default)),
+                                capture_output=True, text=True, timeout=2)
+        return result.stdout if result.returncode == 0 else ""
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return ""
+
+
+def threshold(name, default, upper=None, allow_zero=False):
+    try:
+        value = float(os.environ.get(name, str(default)))
+        if (not math.isfinite(value) or value < 0 or
+                (value == 0 and not allow_zero) or (upper is not None and value > upper)):
+            raise ValueError()
+        return value
+    except ValueError:
+        warn(f"{name} 非法，按默认 {default} 处理")
+        return default
+
+
+def swapins():
+    match = re.search(r"^Swapins:\s*(\d+)\.?\s*$",
+                      read_signal("AIW_SLOT_VMSTAT_CMD", "vm_stat"), re.MULTILINE)
+    return int(match[1]) if match else None
+
+
+def resource_state():
+    swap_max = threshold("AIW_SLOT_SWAP_MAX", 0.40, upper=4)
+    swapin_max = threshold("AIW_SLOT_SWAPIN_MAX", 200)
+    interval = threshold("AIW_SLOT_SAMPLE_SECONDS", 2, allow_zero=True)
+    level = pressure_level()
+    used = total = 0.0
+    output = read_signal("AIW_SLOT_SWAP_CMD", "sysctl vm.swapusage")
+    fields = dict(re.findall(r"\b(total|used)\s*=\s*(\d+(?:\.\d+)?[KMGT])", output))
+    if "total" in fields and "used" in fields:
+        def mb(value):
+            return float(value[:-1]) * {"K": 1 / 1024, "M": 1, "G": 1024, "T": 1024**2}[value[-1]]
+        used, total = mb(fields["used"]), mb(fields["total"])
+        if not math.isfinite(used) or not math.isfinite(total):
+            used = total = 0.0
+    try:
+        mem_total = int(read_signal("AIW_SLOT_MEMSIZE_CMD", "sysctl -n hw.memsize").strip()) / 1024**2
+        if not math.isfinite(mem_total) or mem_total <= 0:
+            mem_total = 0.0
+    except (ValueError, OverflowError):
+        mem_total = 0.0
+    ratio = used / mem_total if mem_total > 0 else 0.0
+    first = swapins()
+    rate = 0.0
+    if first is not None:
+        started = time.monotonic()
+        time.sleep(interval)
+        second = swapins()
+        elapsed = time.monotonic() - started
+        if second is not None and elapsed > 0:
+            rate = max(0, second - first) / elapsed
+    reasons = []
+    if level >= 4:
+        reasons.append(f"内存压力等级 {level} ≥ 4")
+    if mem_total > 0 and ratio >= swap_max:
+        reasons.append(f"swap 已用 {used:.1f} MB，占物理内存 {ratio:.1%} ≥ {swap_max:.1%}")
+    if rate >= swapin_max:
+        reasons.append(f"swapins 速率 {rate:.1f}/s ≥ {swapin_max:g}/s")
+    return dict(level=level, swap_used_mb=used, swap_total_mb=total, mem_total_mb=mem_total, swap_ratio=ratio,
+                swapins_per_s=rate, overloaded=bool(reasons), reason="；".join(reasons) or "未触发过载阈值")
+
+
+def resource_summary(state):
+    return (f"swap 已用 {state['swap_used_mb']:.1f} MB，占物理内存 {state['swap_ratio']:.1%}"
+            f"（物理内存 {state['mem_total_mb']:.1f} MB，swap 总量 {state['swap_total_mb']:.1f} MB）；"
+            f"swapins/s：{state['swapins_per_s']:.1f}；"
+            f"过载：{'是' if state['overloaded'] else '否'}；{state['reason']}")
+
+
+def reap_orphans(directory):
+    if os.environ.get("AIW_REAP") == "0":
+        return
+    try:
+        with open_lock(directory / "reap.lock") as lock:
+            try:
+                acquire_lock(lock, blocking=False)
+            except BlockingIOError:
+                return
+            stamp = directory / "reap.timestamp"
+            now = time.time()
+            if stamp.exists() and now - stamp.stat().st_mtime < 600:
+                return
+            stamp.touch()
+            import reap
+            count = reap.reap(report=None)
+            if count:
+                warn(f"孤儿回收合计：{count} 个")
+    except Exception as error:
+        warn(f"孤儿回收失败（继续准入）：{error}")
 
 
 def summary(name, data):
@@ -128,6 +226,8 @@ def reservation(command, slots=None, max_wait=900, label="", pool="slot"):
     slots = positive(os.environ.get("AIW_TEST_SLOTS", "2")) if slots is None else positive(slots)
     deadline = time.monotonic() + seconds(max_wait)
     directory = slot_directory()
+    if marks:
+        reap_orphans(directory)
     lock = record = None
     queued = False
     saved_held = os.environ.get("AIW_SLOT_HELD")
@@ -163,9 +263,12 @@ def reservation(command, slots=None, max_wait=900, label="", pool="slot"):
                 break
             time.sleep(min(5, remaining))
         waiting = False
-        while pressure_level() >= 4:
+        while True:
+            state = resource_state()
+            if not state["overloaded"]:
+                break
             if not waiting:
-                warn("内存压力高，等待…")
+                warn(f"内存压力高，等待…{state['reason']}")
                 waiting = True
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -291,11 +394,13 @@ def run(command, **options):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    parser = Parser(usage="aiw slot [--slots N] [--max-wait 秒] [--label 文本] -- 命令 [参数...] | --status")
+    parser = Parser(usage="aiw slot [--slots N] [--max-wait 秒] [--label 文本] -- 命令 [参数...] | --status | --check [--json]")
     parser.add_argument("--slots", type=positive)
     parser.add_argument("--max-wait", type=seconds, default=900)
     parser.add_argument("--label", default="")
     parser.add_argument("--status", action="store_true")
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--json", action="store_true")
     split = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:split])
     command = argv[split + 1:]
@@ -303,12 +408,22 @@ def main(argv=None):
         slots = args.slots if args.slots is not None else positive(os.environ.get("AIW_TEST_SLOTS", "2"))
     except ValueError:
         parser.error("AIW_TEST_SLOTS 必须是正整数")
-    if not args.status and not command:
+    if args.json and not args.check:
+        parser.error("--json 只能与 --check 一起使用")
+    if args.check and (args.status or command):
+        parser.error("--check 不接受 --status 或命令")
+    if not args.status and not args.check and not command:
         parser.error("缺少 -- 和命令")
     try:
+        if args.check:
+            state = resource_state()
+            print(json.dumps(state, ensure_ascii=False) if args.json else resource_summary(state))
+            return 75 if state["overloaded"] else 0
         if args.status:
             active = holders(slot_directory())
-            print(f"名额数：{slots}；内存压力等级：{pressure_level()}")
+            state = resource_state()
+            print(f"名额数：{slots}；内存压力等级：{state['level']}")
+            print(resource_summary(state))
             for name, data in active:
                 print(summary(name, data))
             if not active:

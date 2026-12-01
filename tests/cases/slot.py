@@ -21,7 +21,11 @@ class Fixture:
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.env = dict(os.environ, AIW_SLOT_DIR=str(self.root), AIW_SLOT_QOS="0",
-                        AIW_TEST_SLOTS="2", AIW_SLOT_PRESSURE_CMD="/usr/bin/true")
+                        AIW_TEST_SLOTS="2", AIW_SLOT_PRESSURE_CMD="/usr/bin/true",
+                        AIW_SLOT_SWAP_CMD="/usr/bin/true", AIW_SLOT_VMSTAT_CMD="/usr/bin/true",
+                        AIW_SLOT_MEMSIZE_CMD="/usr/bin/true",
+                        AIW_SLOT_SAMPLE_SECONDS="0", AIW_SLOT_SWAP_MAX="0.40",
+                        AIW_SLOT_SWAPIN_MAX="200", AIW_REAP="0")
         self.env.pop("AIW_SLOT_HELD", None)
         self.env.pop("AIW_SLOT_THREADS", None)
         for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
@@ -151,7 +155,7 @@ def slot_shared_deadline_and_release():
     with Fixture() as f, patch.dict(os.environ, f.env, clear=True):
         with f.lock(), patch.object(slot.time, "monotonic", side_effect=[0, 0, 2, 2]), \
                 patch.object(slot.time, "sleep") as sleep, \
-                patch.object(slot, "pressure_level", side_effect=[2, 1]):
+                patch.object(slot, "resource_state", return_value={"overloaded": False}):
             with slot.reservation(["true"], slots=1, max_wait=2):
                 pass
             check(sleep.call_args_list == [((2,), {})], "排队和压力必须共用等待预算")
@@ -416,5 +420,149 @@ def slot_build_gate_path():
     check(nice(CLAUDECODE="1", AIW_AGENT_NICED="1") == start, "已继承时不重复 renice")
 
 
+
+def slot_resource_signals():
+    import slot
+    with Fixture() as f:
+        swap = f.root / "swap.py"
+        swap.write_text("print('vm.swapusage: total = 10240M used = 8987M free = 1253M (encrypted)')")
+        mem = f.root / "mem.py"
+        mem.write_text(f"print({32 * 1024**3})")
+        overrides = dict(AIW_SLOT_SWAP_CMD=f"{sys.executable} {swap}",
+                         AIW_SLOT_MEMSIZE_CMD=f"{sys.executable} {mem}")
+        f.env.pop("AIW_SLOT_SWAP_MAX")  # Exercise the default 0.40 threshold.
+        result = f.run("--check", "--json", **overrides)
+        state = json.loads(result.stdout)
+        check(result.returncode == 0 and not state['overloaded'], result.stdout)
+        check(state['swap_used_mb'] == 8987 and state['swap_total_mb'] == 10240
+              and state['mem_total_mb'] == 32768 and state['swap_ratio'] == 8987 / 32768, state)
+        check(set(state) == {'level', 'swap_used_mb', 'swap_total_mb', 'mem_total_mb',
+                             'swap_ratio', 'swapins_per_s', 'overloaded', 'reason'}, state)
+        result = f.run("--max-wait", "0", "--", "true", **overrides)
+        check(result.returncode == 0 and "内存压力高" not in result.stderr, result.stderr)
+        swap.write_text("print('total = 16G used = 13107.2M')")
+        reason = "swap 已用 13107.2 MB，占物理内存 40.0% ≥ 40.0%"
+        result = f.run("--check", "--json", **overrides)
+        state = json.loads(result.stdout)
+        check(result.returncode == 75 and state['overloaded'] and state['swap_ratio'] == .4
+              and state['reason'] == reason, state)
+        result = f.run("--status", **overrides)
+        check(reason in result.stdout and "物理内存 32768.0 MB" in result.stdout, result.stdout)
+        result = f.run("--max-wait", "0.1", "--", "true", **overrides)
+        check(result.returncode == 0 and reason in result.stderr
+              and "已超过等待上限" in result.stderr, result.stderr)
+        swap.write_text("print('total = 64G used = 48G')")
+        for maximum, expected in (("1.5", 75), ("2", 0), ("4", 0), ("4.1", 75)):
+            result = f.run("--check", "--json", AIW_SLOT_SWAP_MAX=maximum, **overrides)
+            check(result.returncode == expected and json.loads(result.stdout)['swap_ratio'] == 1.5,
+                  result.stdout + result.stderr)
+            check(("非法" in result.stderr) == (maximum == "4.1"), result.stderr)
+        for output in ("", "invalid", "0", "-1", "nan", "inf"):
+            mem.write_text(f"print({output!r})")
+            result = f.run("--check", "--json", **overrides)
+            state = json.loads(result.stdout)
+            check(result.returncode == 0 and not state['overloaded']
+                  and state['mem_total_mb'] == 0 and state['swap_ratio'] == 0
+                  and state['swap_used_mb'] == 49152, state)
+        result = f.run("--check", "--json", **dict(overrides, AIW_SLOT_MEMSIZE_CMD="/missing"))
+        check(result.returncode == 0 and not json.loads(result.stdout)['overloaded'], result.stdout)
+        result = f.run("--check", "--json", AIW_SLOT_SWAP_CMD="/missing", AIW_SLOT_VMSTAT_CMD="/missing")
+        check(result.returncode == 0 and not json.loads(result.stdout)['overloaded'], result.stdout)
+        result = f.run("--check", AIW_SLOT_SWAP_MAX="nan", AIW_SLOT_SWAPIN_MAX="-1", AIW_SLOT_SAMPLE_SECONDS="bad")
+        check(result.returncode == 0 and result.stderr.count("非法") == 3, result.stderr)
+        vm = f.root / "vm.py"
+        counter = f.root / "counter"
+        vm.write_text(f"from pathlib import Path\np=Path({str(counter)!r})\nn=int(p.read_text())+1000 if p.exists() else 0\np.write_text(str(n))\nprint('Swapins: '+str(n)+'.')\n")
+        result = f.run("--check", "--json", AIW_SLOT_VMSTAT_CMD=f"{sys.executable} {vm}")
+        check(result.returncode == 75 and json.loads(result.stdout)['swapins_per_s'] >= 200, result.stdout)
+        with patch.dict(os.environ, f.env, clear=True), patch.object(slot, 'swapins', side_effect=[20, 220]), patch.object(slot.time, 'monotonic', side_effect=[0, 1]):
+            state = slot.resource_state()
+            check(state['swapins_per_s'] == 200 and state['overloaded'], 'rate uses elapsed time')
+        with patch.dict(os.environ, f.env, clear=True), \
+                patch.object(slot, 'swapins', side_effect=[20, 420]), \
+                patch.object(slot.time, 'monotonic', side_effect=[0, 2]), \
+                patch.object(slot.time, 'sleep') as sleep:
+            os.environ.pop('AIW_SLOT_SAMPLE_SECONDS')
+            os.environ.pop('AIW_SLOT_SWAPIN_MAX')
+            state = slot.resource_state()
+            sleep.assert_called_once_with(2)
+            check(state['swapins_per_s'] == 200 and state['overloaded'],
+                  '默认采样 2 秒，默认 swapins 阈值仍为 200/s')
+
+
+def slot_test_gate():
+    with Fixture() as f:
+        fake = f.root / "bin"
+        fake.mkdir()
+        for name in ('npm', 'pnpm', 'pytest'):
+            tool = fake / name
+            tool.write_text('#!/bin/sh\nprintf "%s\\n" "${AIW_SLOT_HELD-}|$*|$PATH"\n')
+            tool.chmod(0o755)
+        env = dict(f.env, PATH=f"{REPO / 'shims'}:{fake}:/usr/bin:/bin", AIW_PYTHON=sys.executable)
+        for name, args, heavy in (
+            ('npm', ['test'], True), ('npm', ['run', 'test:x'], True),
+            ('pnpm', ['--silent', 'tst'], True), ('pnpm', ['run-script', 'test:unit'], True),
+            ('pytest', ['tests'], True), ('npm', ['install'], False),
+            ('npm', ['run', 'dev'], False), ('pytest', ['--version'], False),
+            ('pytest', ['--collect-only'], False), ('pnpm', ['exec', 'test'], False)):
+            result = subprocess.run([str(REPO / 'shims' / name), *args], env=env, capture_output=True, text=True, timeout=4)
+            held, actual, path = result.stdout.strip().split('|')
+            check(result.returncode == 0 and held == ('1' if heavy else '') and actual == ' '.join(args), result.stdout + result.stderr)
+            check(path == env['PATH'], 'real command must retain shims PATH')
+        # Each heavy entry point must queue behind a held slot.
+        for name, args in [('npm', ['test']), ('npm', ['run', 'test:x']), ('pytest', ['tests'])]:
+            lock = f.lock()
+            process = subprocess.Popen([str(REPO / 'shims' / name), *args], env=dict(env, AIW_TEST_SLOTS='1'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                check('排队中' in process.stderr.readline(), f'{name} must queue behind held slot')
+                lock.close()
+                output, error = process.communicate(timeout=7)
+                check(process.returncode == 0 and output.startswith('1|'), output + error)
+            finally:
+                lock.close()
+                if process.poll() is None:
+                    process.kill(); process.communicate()
+        (fake / 'npm').write_text('#!/bin/sh\nexec pytest nested\n')
+        result = subprocess.run([str(REPO / 'shims/npm'), 'test'], env=env, capture_output=True, text=True, timeout=4)
+        check(result.returncode == 0 and result.stdout.startswith('1|nested|'), result.stdout + result.stderr)
+
+
+def slot_owner_inheritance():
+    script = REPO / 'shims/path.zsh'
+    for extra, expected in [({'CLAUDE_PID': '123'}, '123'),
+                            ({'AIW_OWNER_PID': '456', 'CLAUDE_PID': '123'}, '456')]:
+        result = subprocess.run(['zsh', '-fc', f'source "{script}"; print -r -- "$AIW_OWNER_PID"'],
+            env=dict(PATH='/usr/bin:/bin', CLAUDECODE='1', AIW_AGENT_NICE='0', AIW_BUILD_JOBS='2', **extra),
+            capture_output=True, text=True, timeout=4)
+        check(result.returncode == 0 and result.stdout.strip() == expected, result.stdout + result.stderr)
+
+
+def slot_reap_throttle():
+    import slot
+    import reap
+    with Fixture() as f, patch.dict(os.environ, dict(f.env, AIW_REAP='1'), clear=True), patch.object(reap, 'reap', return_value=2) as collect:
+        with redirect_stderr(io.StringIO()) as error:
+            for _ in range(2):
+                with slot.reservation(['true'], max_wait=0):
+                    pass
+        check(collect.call_count == 1 and '孤儿回收合计：2' in error.getvalue(), error.getvalue())
+        with slot.reservation(['true'], pool='write', max_wait=0):
+            pass
+        with patch.dict(os.environ, AIW_SLOT_HELD='1'):
+            with slot.reservation(['true']):
+                pass
+        check(collect.call_count == 1, 'write and nested must not reap')
+        (f.root / 'reap.timestamp').unlink()
+        collect.side_effect = RuntimeError('test failure')
+        with redirect_stderr(io.StringIO()) as error:
+            with slot.reservation(['true'], max_wait=0):
+                pass
+        check('继续准入' in error.getvalue(), error.getvalue())
+
+
+from cases.reap import CASES as REAP_CASES
+
 CASES = {name: value for name, value in globals().copy().items()
          if name.startswith("slot_") and callable(value)}
+
+CASES.update(REAP_CASES)
