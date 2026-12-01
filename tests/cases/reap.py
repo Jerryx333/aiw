@@ -4,7 +4,7 @@ import signal
 import subprocess
 import sys
 import threading
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import reap
 from support import check
@@ -91,6 +91,14 @@ def reap_owner_liveness_and_escalation():
         check(run.call_args.kwargs == dict(dry_run=True, owner=123, min_age=0), run.call_args)
         reap.main([])
         check(run.call_args.kwargs['min_age'] == 1800, run.call_args)
+
+
+def reap_group_poll_permission_error():
+    pid = 123
+    with patch.object(reap.os, 'getpgid', return_value=pid), \
+            patch.object(reap.os, 'killpg', side_effect=[None, PermissionError]) as killpg:
+        check(reap.terminate(pid), 'group counted after SIGTERM')
+        check(killpg.call_args_list == [call(pid, signal.SIGTERM), call(pid, 0)], killpg.call_args_list)
 
 
 CASES = {name: value for name, value in globals().copy().items()
