@@ -421,6 +421,45 @@ def slot_build_gate_path():
 
 
 
+def slot_gradle_opts():
+    script = REPO / "shims" / "path.zsh"
+
+    def source(times=1, nested=False, **env):
+        base = dict(HOME=os.environ.get("HOME", "/tmp"), PATH="/usr/bin:/bin",
+                    AIW_BUILD_JOBS="3", AIW_AGENT_NICE="0", AIW_OWNER_PID="123")
+        command = f'source "{script}"; ' * times
+        if nested:
+            command += f'zsh -fc \'source "{script}"; print -r -- "${{GRADLE_OPTS-}}"\''
+        else:
+            command += 'print -r -- "${GRADLE_OPTS-}"'
+        result = subprocess.run(["zsh", "-fc", command], env=dict(base, **env),
+                                capture_output=True, text=True, timeout=4)
+        check(result.returncode == 0, result.stderr)
+        return result.stdout.strip()
+
+    workers = "-Dorg.gradle.workers.max=3"
+    idle = "-Dorg.gradle.daemon.idletimeout=600000"
+    defaults = f"{workers} {idle}"
+    for marker in ("CLAUDECODE", "AIW_NESTED", "CODEX_THREAD_ID", "CODEX_SANDBOX"):
+        check(source(**{marker: "1"}) == defaults, f"{marker} 应设置两项 Gradle 默认值")
+    check(source(CLAUDECODE="1", GRADLE_OPTS="-Xmx256m") == f"-Xmx256m {defaults}", "保留其他 JVM 参数")
+    custom = "-Dorg.gradle.workers.max=2 -Dorg.gradle.daemon.idletimeout=90000"
+    check(source(CLAUDECODE="1", GRADLE_OPTS=custom) == custom, "保留用户已有的两项属性")
+    check(source(CLAUDECODE="1", GRADLE_OPTS="-Dorg.gradle.workers.max=2") ==
+          f"-Dorg.gradle.workers.max=2 {idle}", "仅补空闲时长")
+    check(source(CLAUDECODE="1", GRADLE_OPTS="-Dorg.gradle.daemon.idletimeout=90000") ==
+          f"-Dorg.gradle.daemon.idletimeout=90000 {workers}", "仅补并行数")
+    check(source(times=2, CLAUDECODE="1") == defaults, "重复 source 不重复追加")
+    check(source(nested=True, CLAUDECODE="1") == defaults, "子 shell 继承且不重复追加")
+    check(source(CLAUDECODE="1", AIW_GRADLE_IDLE_MS="120000") ==
+          f"{workers} -Dorg.gradle.daemon.idletimeout=120000", "支持自定义空闲时长")
+    check(source(CLAUDECODE="1", AIW_GRADLE_IDLE_MS="") == defaults, "空值使用默认空闲时长")
+    for existing in ("", "-Xmx256m", custom):
+        check(source(CLAUDECODE="1", AIW_GRADLE_LIMITS="0", GRADLE_OPTS=existing) == existing,
+              "关闭时不追加或修改 GRADLE_OPTS")
+        check(source(GRADLE_OPTS=existing) == existing, "非代理环境不追加或修改 GRADLE_OPTS")
+
+
 def slot_resource_signals():
     import slot
     with Fixture() as f:
