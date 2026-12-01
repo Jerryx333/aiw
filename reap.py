@@ -103,18 +103,19 @@ def terminate(pid):
         group = os.getpgid(pid) == pid
         send = (lambda sig: os.killpg(pid, sig)) if group else (lambda sig: os.kill(pid, sig))
         send(signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         return False
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         try:
             send(0)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
+            # macOS may report EPERM once the group leader has exited.
             return True
         time.sleep(min(0.1, max(0, deadline - time.monotonic())))
     try:
         send(signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
     return True
 
