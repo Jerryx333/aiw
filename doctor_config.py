@@ -551,7 +551,7 @@ def registry_check(seats, registry_path):
             warn(f'agent-use 座位 {name}', 'provider 的 enabled=false', fix)
         elif cfg['provider'] == 'antigravity':
             agy = Path(os.environ.get('ANTIGRAVITY_CLI_PATH') or shutil.which('agy')
-                       or Path.home() / '.local/bin/agy')
+                       or Path.home() / '.local/bin/agy').expanduser()
             if not agy.is_file() or not os.access(agy, os.X_OK):
                 warn(f'agent-use 座位 {name}', '未找到可执行的 agy',
                      '安装官方 agy 并登录，或设置 ANTIGRAVITY_CLI_PATH')

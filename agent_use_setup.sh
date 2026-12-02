@@ -18,7 +18,7 @@ PYEOF
 )"
 }
 
-aiw_legacy_registry_link() {
+aiw_warn_legacy_registry() {
   "$PY" - "$ADAPTERS" <<'PYEOF'
 import os
 import sys
@@ -27,12 +27,30 @@ from pathlib import Path
 base = Path(os.environ.get('XDG_CONFIG_HOME', ''))
 if not base.is_absolute():
     base = Path.home() / '.config'
-registry = base / 'agent-use/dispatcher.json'
-if not registry.is_symlink():
-    sys.exit(1)
-target = Path(os.path.abspath(registry.parent / os.readlink(registry)))
+override = os.environ.get('AGENT_USE_CONFIG')
+default_registry = base / 'agent-use/dispatcher.json'
+registries = [Path(override).expanduser(), default_registry] if override else [default_registry]
 adapters = Path(os.path.abspath(sys.argv[1]))
-sys.exit(0 if target.is_relative_to(adapters) or 'agent-use-adapters' in target.parts else 1)
+legacy_found = False
+for index, registry in enumerate(registries):
+    from_env = bool(override) and index == 0
+    link = registry.is_symlink()
+    if not link and not from_env:
+        continue
+    target = Path(os.path.abspath(registry.parent / os.readlink(registry) if link else registry))
+    if not (target.is_relative_to(adapters) or 'agent-use-adapters' in target.parts):
+        continue
+    actions = []
+    if link:
+        actions.append(f'手动删除旧软链 {registry}')
+    if from_env:
+        actions.append('取消 AGENT_USE_CONFIG 或将它改为新注册表路径')
+    actions.append('重跑 install.sh --with-agent-use')
+    print('⚠ dispatcher.json 仍指向已停更的 agent-use-adapters。请' + '，再'.join(actions) + '。')
+    legacy_found = True
+    if registry == default_registry:
+        break
+sys.exit(0 if legacy_found else 1)
 PYEOF
 }
 

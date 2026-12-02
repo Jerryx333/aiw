@@ -960,8 +960,13 @@ def install_agent_use_registry_conflict():
         before = config.read_bytes()
         out = ecosystem_install(home, env, '--with-agent-use')
         check('fixture registry conflict: refusing replacement' in out, out)
+        check('agent-use 注册表安装失败，原注册表保留' in out, out)
         check(registry.read_text() == '{"custom": true}', '注册表被覆盖')
         check(config.read_bytes() == before, '冲突时新增了座位 / fallback 或修改了配置')
+        (home / 'ecosystem/agent-use/scripts/install.sh').unlink()
+        out = ecosystem_install(home, env, '--with-agent-use')
+        check('agent-use 缺少 scripts/install.sh' in out and 'No such file' not in out, out)
+        check(registry.read_text() == '{"custom": true}', '缺少安装脚本时注册表被覆盖')
         # Non-repository directories must not run their installer.
         shutil.rmtree(home / 'ecosystem/agent-use/.git')
         out = ecosystem_install(home, env, '--with-agent-use')
@@ -972,6 +977,19 @@ def install_agent_use_registry_conflict():
         config.unlink()
         out = ecosystem_install(home, env, '--with-agent-use')
         check('克隆失败' in out and not config.exists(), out)
+
+
+def install_agent_use_legacy_registry_override():
+    with tempfile.TemporaryDirectory() as td:
+        home, env, _, _ = ecosystem_fixture(Path(td))
+        legacy = home / 'ecosystem/adapters/config/dispatcher.json'
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text('{}')
+        env['AGENT_USE_CONFIG'] = '~/ecosystem/adapters/config/dispatcher.json'
+        out = ecosystem_install(home, env, '--with-agent-use')
+        check('取消 AGENT_USE_CONFIG' in out and '重跑 install.sh --with-agent-use' in out, out)
+        check(legacy.read_text() == '{}' and not (home / 'agent-use-installs').exists(),
+              '旧注册表被改动或仍运行了注册表安装')
 
 
 def install_doctor_agent_use_hint():
@@ -1052,6 +1070,10 @@ def doctor_antigravity_installation():
               non_executable.stdout + non_executable.stderr)
         agy.chmod(0o755)
         installed = inprocess_sh(command, env=env)
+        check(installed.returncode == 0 and "未找到可执行的 agy" not in installed.stdout
+              and "✓ antigravity agent-use:antigravity" in installed.stdout,
+              installed.stdout + installed.stderr)
+        installed = inprocess_sh(command, env=dict(env, HOME=str(root), ANTIGRAVITY_CLI_PATH='~/agy'))
         check(installed.returncode == 0 and "未找到可执行的 agy" not in installed.stdout
               and "✓ antigravity agent-use:antigravity" in installed.stdout,
               installed.stdout + installed.stderr)
@@ -1152,7 +1174,7 @@ def sync_agent_use_repos():
         check(result.returncode == 0, result.stdout + result.stderr)
         for checkout in (repo, home / 'ecosystem/agent-use'):
             check((checkout / 'marker').read_text() == 'updated', 'sync 未更新 ' + str(checkout))
-        check(result.stdout.count('agent-use-adapters 已停更') == 1, result.stdout)
+        check(result.stdout.count('agent-use-adapters 已停更，可自行删除旧目录') == 1, result.stdout)
         check(not (legacy / 'marker').exists() and
               sh(['git', '-C', str(legacy), 'rev-parse', 'origin/HEAD'], env=env).stdout == before,
               'sync 更新了旧适配器或其远端引用')
@@ -1161,6 +1183,15 @@ def sync_agent_use_repos():
         result = sh(['bash', str(repo / 'bin/aiw'), 'sync'], env=env)
         check(result.returncode == 0 and '⚠ agent-use 更新失败' in result.stdout
               and result.stdout.count('agent-use-adapters 已停更') == 1, result.stdout + result.stderr)
+        registry = home / '.config/agent-use/dispatcher.json'
+        registry.unlink()
+        target = '../../ecosystem/adapters/config/dispatcher.json'
+        registry.symlink_to(target)
+        result = sh(['bash', str(repo / 'bin/aiw'), 'sync'], env=env)
+        check(result.returncode == 0 and '请手动删除旧软链' in result.stdout
+              and '重跑 install.sh --with-agent-use' in result.stdout
+              and '可自行删除旧目录' not in result.stdout, result.stdout + result.stderr)
+        check(registry.is_symlink() and os.readlink(registry) == target, 'sync 改动了旧注册表软链')
         (repo / '.git/config').write_text('[core]\n repositoryformatversion = 0\n')
         expected = sh(['git', '-C', str(repo), 'pull', '--ff-only'], env=env)
         result = sh(['bash', str(repo / 'bin/aiw'), 'sync'], env=env)
@@ -1303,6 +1334,7 @@ CASES = {case.__name__: case for case in (
     install_agent_use_preserves_config,
     install_agent_use_dangling_symlink_config,
     install_agent_use_registry_conflict,
+    install_agent_use_legacy_registry_override,
     install_doctor_agent_use_hint,
     doctor_antigravity_installation,
     repository_git_env_shell_guard,

@@ -117,8 +117,8 @@ case "$cmd" in
     if aiw_is_git_repo "$AU"; then
       aiw_pull_optional "$AU" agent-use || :
     fi
-    if [ -e "$ADAPTERS" ] || [ -L "$ADAPTERS" ]; then
-      echo '· agent-use-adapters 已停更，请改用 agent-use。'
+    if ! aiw_warn_legacy_registry && { [ -e "$ADAPTERS" ] || [ -L "$ADAPTERS" ]; }; then
+      echo '· agent-use-adapters 已停更，可自行删除旧目录。'
     fi
     exit 0
     ;;

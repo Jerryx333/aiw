@@ -77,7 +77,7 @@ One-command setup:
 
 This clones or fast-forwards agent-use and runs its own `scripts/install.sh` to register providers such as `opencode` and `antigravity`. If `dispatcher.json` is a symlink to the legacy adapter checkout, the installer preserves the link and asks you to delete it manually, then rerun `install.sh --with-agent-use`. Add seats yourself in `~/.config/aiw/seats.local.json` (or `AIW_CONFIG`) and install and sign in to each CLI as required. You can combine this option with `--claude-hook=plugin`.
 
-Agent-use defaults to `~/.local/share/agent-use` and uses an existing `~/code/ai/agent-use` if the default path is absent. Set `AGENT_USE_HOME` to override this location. After updating aiw itself, `aiw sync` fast-forwards an existing agent-use Git checkout and warns if that update fails. For a remaining legacy adapter checkout, it only prints a notice that maintenance has ended. `AIW_ADAPTERS_HOME` overrides the legacy adapter path used for symlink detection during installation and for the deprecation notice during sync. `free_only` labels the seat in doctor. `free_guard` disables a seat or model on evidence of charges. The adapter selects free models. OpenCode model-level disable records currently do not filter the dispatcher’s default or fallback models.
+Agent-use defaults to `~/.local/share/agent-use` and uses an existing `~/code/ai/agent-use` if the default path is absent. Set `AGENT_USE_HOME` to override this location. After updating aiw itself, `aiw sync` fast-forwards an existing agent-use Git checkout and warns if that update fails. Both installation and sync check `AGENT_USE_CONFIG` and the default user registry for legacy references. If the variable points directly to a legacy registry file, unset it before rerunning the installer. After migrating the registry, you can remove the legacy checkout. `AIW_ADAPTERS_HOME` overrides the legacy checkout path used by both commands. `free_only` labels the seat in doctor. `free_guard` disables a seat or model on evidence of charges. The agent-use provider selects free models. OpenCode model-level disable records currently do not filter the dispatcher’s default or fallback models.
 
 The Antigravity seat in [`docs/examples/seats.recommended.json`](examples/seats.recommended.json) is disabled by default. Install the official `agy` CLI and sign in before enabling it.
 
@@ -101,7 +101,7 @@ Use the public [agent-use core](https://github.com/Jerryx333/agent-use). Set `AG
    }
    ```
 
-   If you want to use the `opencode` provider registered by adapters, add this text seat yourself (an empty `model` lets the adapter select the model):
+   If you want to use the `opencode` provider registered by agent-use, add this text seat yourself (an empty `model` lets the provider select the model):
 
    ```json
    {
