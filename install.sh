@@ -4,7 +4,7 @@
 #   --minimal：只装 aiw 命令（~/.local/bin/aiw 和 ~/.claude/aiw），不改 CLAUDE.md、settings.json、Codex/pi/omp 配置；
 #              之后不带 --minimal 重跑即可接入规则和钩子。
 #   --claude-hook=settings|plugin：默认 settings；plugin 删除 settings 中的派单钩子，交给插件管理。
-#   --with-agent-use：同时安装 / 更新公开核心、现成适配器并注册 provider（座位需自行在本地配置添加）。
+#   --with-agent-use：安装或更新 agent-use 并安装其 provider 注册表（座位需自行添加）。
 # 做六件事：
 #   1. ~/.claude/CLAUDE.md 引入 @~/.claude/aiw/CLAUDE.md（已有内容保留）
 #   2. ~/.claude/settings.json 加 UserPromptSubmit 派单钩子和 40 万 token 自动压缩兜底（已有设置保留）
@@ -12,7 +12,7 @@
 #   4. 本机有 Codex（~/.codex 或 codex 命令）时：~/.codex/AGENTS.md 写入/刷新标记块，~/.codex/hooks.json 加派单钩子
 #      pi / omp：目录或命令存在时写 ~/.pi/agent/AGENTS.md、~/.omp/agent/AGENTS.md，不装钩子
 #      （跳过：AIW_NO_CODEX=1 / AIW_NO_PI=1 / AIW_NO_OMP=1）
-#   5. 可选安装 agent-use + agent-use-adapters，保留已有注册表和座位
+#   5. 可选安装 agent-use 及其注册表，保留已有注册表和座位
 #   6. 校验派单规则，跑一次 aiw doctor
 # 先预检所有要改的 JSON，坏了一处都不动；JSON/标记块用临时文件原子替换。
 # 兼容 macOS 自带 bash 3.2。
@@ -361,9 +361,15 @@ source "${H}/agent_use_setup.sh"
 aiw_agent_use_paths
 if [ "$WITH_AGENT_USE" = 1 ]; then
   aiw_install_repo "$AU" agent-use "${AIW_AGENT_USE_REPO:-https://github.com/Jerryx333/agent-use.git}" || :
-  if aiw_install_repo "$ADAPTERS" agent-use-adapters "${AIW_ADAPTERS_REPO:-https://github.com/Jerryx333/agent-use-adapters.git}"; then
-    if bash "$ADAPTERS/scripts/install.sh"; then
-      echo "✓ agent-use-adapters 注册表安装完成"
+  if aiw_is_git_repo "$AU"; then
+    if ! aiw_warn_legacy_registry; then
+      if [ ! -f "$AU/scripts/install.sh" ]; then
+        echo '⚠ agent-use 缺少 scripts/install.sh，跳过注册表安装，原注册表保留。'
+      elif bash "$AU/scripts/install.sh"; then
+        echo "✓ agent-use 注册表安装完成"
+      else
+        echo '⚠ agent-use 注册表安装失败，原注册表保留。'
+      fi
     fi
   fi
 fi
@@ -377,6 +383,6 @@ else
   echo "完成。下一步：按需完成各 CLI 的官方登录（如 codex login），然后 aiw doctor"
 fi
 if [ "$WITH_AGENT_USE" = 0 ] && [ ! -f "$AU/scripts/run_agent.py" ]; then
-  echo '· 想把更多模型接进来，可重跑 install.sh --with-agent-use（会克隆 agent-use 和 agent-use-adapters）。'
+  echo '· 想把更多模型接进来，可重跑 install.sh --with-agent-use（会克隆或更新 agent-use，并安装其注册表）。'
 fi
 echo '· 使用 agent-use 座位前，请自行在 ~/.config/aiw/seats.local.json（或 AIW_CONFIG）中添加座位，示例见 https://github.com/Jerryx333/aiw/blob/main/docs/guide.zh-CN.md#接入更多模型可选'

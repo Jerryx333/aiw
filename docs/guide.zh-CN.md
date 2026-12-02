@@ -72,9 +72,11 @@ aiw 帮 Claude Code 或 Codex 主会话把活分给不同模型：改代码用 w
 ~/.claude/aiw/install.sh --with-agent-use
 ```
 
-它克隆或快进更新公开核心和 [agent-use-adapters](https://github.com/Jerryx333/agent-use-adapters)，运行适配器安装脚本。安装成功后，adapters 的 `opencode` 等 provider 注册完成；要用它做座位，需自行在 `~/.config/aiw/seats.local.json`（或 `AIW_CONFIG`）中添加，示例见本节下方。适配器克隆或安装失败（如已有注册表冲突）时警告，安装流程继续，原注册表保留。CLI 仍需按官方说明安装和登录。此参数可与 `--claude-hook=plugin` 组合。
+此参数会克隆或快进更新 agent-use，并运行它自带的 `scripts/install.sh`，注册 `opencode`、`antigravity` 等 provider。如果 `dispatcher.json` 是指向旧适配器仓库的软链，安装器会保留软链，并提示手动删除后重跑 `install.sh --with-agent-use`。请自行在 `~/.config/aiw/seats.local.json`（或 `AIW_CONFIG`）中添加座位，并按需安装和登录各 CLI。此参数可与 `--claude-hook=plugin` 组合使用。
 
-核心默认位于 `~/.local/share/agent-use`，新路径不存在时沿用已有的 `~/code/ai/agent-use`（`AGENT_USE_HOME` 可覆盖），适配器默认在解析出的核心目录同级 `agent-use-adapters`（`AIW_ADAPTERS_HOME` 可覆盖）。`aiw sync` 会同时快进更新已安装的两个 Git 仓库，失败只警告。`free_only` 是 doctor 的免费标注，`free_guard` 在发现收费证据时停用座位或模型；免费模型选择由适配器负责；目前 OpenCode 模型级停用记录不会过滤 dispatcher 的默认/备选模型。
+agent-use 默认位于 `~/.local/share/agent-use`，默认路径不存在时沿用已有的 `~/code/ai/agent-use`。可用 `AGENT_USE_HOME` 覆盖该路径。`aiw sync` 更新 aiw 自身后，会快进更新已有的 agent-use Git 仓库，更新失败时发出警告。安装和同步都会检查 `AGENT_USE_CONFIG` 和默认用户注册表是否仍指向旧目录。如果此变量直接指定旧注册表文件，请先取消变量再重跑安装。注册表迁移后可自行删除旧仓库。`AIW_ADAPTERS_HOME` 可覆盖这两个命令使用的旧仓库路径。`free_only` 是 doctor 的免费标注。`free_guard` 在发现收费证据时停用座位或模型。免费模型由 agent-use 的 provider 选择。目前 OpenCode 模型级停用记录不会过滤 dispatcher 的默认或备选模型。
+
+[`docs/examples/seats.recommended.json`](examples/seats.recommended.json) 中的 Antigravity 座位默认停用，启用前请先安装官方 `agy` CLI 并登录。
 
 也可以按以下步骤手工接入：
 
@@ -96,7 +98,7 @@ aiw 帮 Claude Code 或 Codex 主会话把活分给不同模型：改代码用 w
    }
    ```
 
-   如果要使用 adapters 已注册的 `opencode` provider，可自行添加以下文本座位（空 `model` 由适配器选择模型）：
+   如果要使用 agent-use 注册的 `opencode` provider，可自行添加以下文本座位（空 `model` 由 provider 选择模型）：
 
    ```json
    {

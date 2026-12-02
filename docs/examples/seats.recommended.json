@@ -9,6 +9,17 @@
       "free_only": true,
       "free_guard": true,
       "max_concurrency": 1
+    },
+    "antigravity": {
+      "kind": "agent_use",
+      "provider": "antigravity",
+      "model": "",
+      "label": "Antigravity optional text seat",
+      "disabled": true,
+      "free_guard": true,
+      "require_no_tools": false,
+      "max_concurrency": 1,
+      "login_hint": "Install the official agy CLI and sign in first."
     }
   },
   "roles": {
