@@ -449,6 +449,20 @@ def invariants_table():
 
 
 
+def recommended_antigravity_is_opt_in():
+    config = json.loads((REPO / "docs/examples/seats.recommended.json").read_text())
+    seat = "antigravity"
+    check(config["seats"][seat]["disabled"] is True, "Antigravity 应默认停用")
+    for panel in ("panel_default", "panel_free"):
+        check(seat not in config[panel], f"Antigravity 不应进入 {panel}")
+    fallback = config["fallback"]
+    check(seat not in fallback and all(seat not in chain for chain in fallback.values()),
+          "Antigravity 不应作为顶替链的起点或候选")
+    for roles in config["roles"].values():
+        check(all(seat not in candidates for candidates in roles.values()),
+              "Antigravity 不应成为角色候选")
+
+
 def readme_bilingual_headings():
     counts = [sum(line.startswith('## ') for line in (REPO / name).read_text().splitlines())
               for name in ('README.zh-CN.md', 'README.md')]
@@ -469,5 +483,6 @@ CASES = {case.__name__: case for case in (
     test_state_contract,
     test_aiw_board_forward,
     invariants_table,
+    recommended_antigravity_is_opt_in,
     readme_bilingual_headings,
 )}

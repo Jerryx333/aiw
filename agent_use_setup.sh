@@ -18,6 +18,24 @@ PYEOF
 )"
 }
 
+aiw_legacy_registry_link() {
+  "$PY" - "$ADAPTERS" <<'PYEOF'
+import os
+import sys
+from pathlib import Path
+
+base = Path(os.environ.get('XDG_CONFIG_HOME', ''))
+if not base.is_absolute():
+    base = Path.home() / '.config'
+registry = base / 'agent-use/dispatcher.json'
+if not registry.is_symlink():
+    sys.exit(1)
+target = Path(os.path.abspath(registry.parent / os.readlink(registry)))
+adapters = Path(os.path.abspath(sys.argv[1]))
+sys.exit(0 if target.is_relative_to(adapters) or 'agent-use-adapters' in target.parts else 1)
+PYEOF
+}
+
 aiw_is_git_repo() {
   # A plain directory inside another checkout is not itself a repository.
   [ -d "$1" ] && [ "$(aiw_git -C "$1" rev-parse --show-toplevel 2>/dev/null)" = "$(cd -P "$1" && pwd)" ]
@@ -35,7 +53,7 @@ aiw_pull_optional() {
 aiw_install_repo() {
   if [ -e "$1" ] || [ -L "$1" ]; then
     if aiw_is_git_repo "$1"; then
-      aiw_pull_optional "$1" "$2" || :  # 安装时拉取失败照常继续；sync 才据返回值跳过适配器
+      aiw_pull_optional "$1" "$2" || :  # 安装时拉取失败照常继续
     else
       echo "⚠ $2 目录不是 git 仓库，跳过该仓库后续步骤"
       return 1

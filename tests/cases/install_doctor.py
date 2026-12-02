@@ -85,7 +85,7 @@ def install_agent_use_default_location():
         env.pop('AIW_ADAPTERS_HOME')
         ecosystem_install(home, env, '--with-agent-use')
         check((home / '.local/share/agent-use/.git').is_dir(), '核心未克隆到新默认位置')
-        check((home / '.local/share/agent-use-adapters/.git').is_dir(), '适配器未克隆到默认同级位置')
+        check(not (home / '.local/share/agent-use-adapters').exists(), '克隆了旧适配器')
 
 
 def python_requirement():
@@ -853,8 +853,8 @@ def ecosystem_fixture(t):
     home, env = fake_home(t)
     env.pop('AIW_CONFIG', None)
     env.pop('AGENT_USE_CONFIG', None)
-    core = git_template(t / 'core-origin', {'scripts/run_agent.py': '# fixture core\n'})
-    adapters = git_template(t / 'adapters-origin', {
+    core = git_template(t / 'core-origin', {
+        'scripts/run_agent.py': '# fixture core\n',
         'config/dispatcher.json': json.dumps({'providers': {'opencode': {'enabled': True}}}),
         'scripts/install.sh': '''#!/usr/bin/env bash
 set -eu
@@ -870,8 +870,9 @@ if [ -e "$p" ] || [ -L "$p" ]; then
   exit 0
 fi
 ln -sfn "$repo/config/dispatcher.json" "$p"
-echo installed >> "$HOME/adapter-installs"
+echo installed >> "$HOME/agent-use-installs"
 '''})
+    adapters = git_template(t / 'adapters-origin', {'config/dispatcher.json': '{}'})
     env.update(AGENT_USE_HOME='~/ecosystem/agent-use', AIW_ADAPTERS_HOME='~/ecosystem/adapters',
                AIW_AGENT_USE_REPO=str(core), AIW_ADAPTERS_REPO=str(adapters),
                XDG_CONFIG_HOME=str(home / '.config'), AIW_NO_CODEX='1')
@@ -886,26 +887,34 @@ def ecosystem_install(home, env, *args):
 
 def install_agent_use_fresh_repeat():
     with tempfile.TemporaryDirectory() as td:
-        home, env, core, adapters = ecosystem_fixture(Path(td))
+        home, env, _, _ = ecosystem_fixture(Path(td))
         out = ecosystem_install(home, env, '--claude-hook=plugin', '--with-agent-use')
         check((home / 'ecosystem/agent-use/.git').is_dir() and
-              (home / 'ecosystem/adapters/.git').is_dir(), '两个仓库未克隆')
-        check('已克隆' in out and (home / 'adapter-installs').read_text() == 'installed\n', out)
+              not (home / 'ecosystem/adapters').exists(), '应只克隆 agent-use')
+        check('已克隆' in out and (home / 'agent-use-installs').read_text() == 'installed\n', out)
         registry = home / '.config/agent-use/dispatcher.json'
-        check(registry.is_symlink(), '未运行适配器安装')
+        check(registry.is_symlink() and registry.resolve() ==
+              (home / 'ecosystem/agent-use/config/dispatcher.json').resolve(), '未安装 agent-use 注册表')
         config = home / '.config/aiw/seats.local.json'
         check(not config.exists(), '安装创建了本地座位配置')
         out = ecosystem_install(home, env, '--with-agent-use', '--claude-hook=settings')
-        check(out.count('已更新（pull --ff-only）') == 2, out)
-        # Default sibling path, preserving unrelated values.
-        env.pop('AIW_ADAPTERS_HOME')
+        check(out.count('已更新（pull --ff-only）') == 1, out)
         registry.unlink()
+        for legacy in ('adapters', 'agent-use-adapters'):
+            target = f'../../ecosystem/{legacy}/config/dispatcher.json'
+            registry.symlink_to(target)
+            out = ecosystem_install(home, env, '--with-agent-use')
+            check('请手动删除旧软链' in out and 'fixture registry conflict' not in out, out)
+            check(os.readlink(registry) == target, '旧注册表断链被改动')
+            registry.unlink()
+            env.pop('AIW_ADAPTERS_HOME', None)
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(json.dumps({'custom': [1, 2], 'seats': {'codex': {'label': 'custom'}},
                                      'fallback': {'codex': []}}))
         ecosystem_install(home, env, '--with-agent-use')
         data = json.loads(config.read_text())
-        check((home / 'ecosystem/agent-use-adapters/.git').is_dir(), '默认同级目录错误')
+        check(not (home / 'ecosystem/agent-use-adapters').exists() and registry.is_symlink(),
+              '迁移后应由 agent-use 安装注册表')
         check(data['custom'] == [1, 2] and data['seats']['codex'] == {'label': 'custom'}
               and data['fallback']['codex'] == [], '未保留其它键')
 
@@ -954,12 +963,12 @@ def install_agent_use_registry_conflict():
         check(registry.read_text() == '{"custom": true}', '注册表被覆盖')
         check(config.read_bytes() == before, '冲突时新增了座位 / fallback 或修改了配置')
         # Non-repository directories must not run their installer.
-        shutil.rmtree(home / 'ecosystem/adapters/.git')
+        shutil.rmtree(home / 'ecosystem/agent-use/.git')
         out = ecosystem_install(home, env, '--with-agent-use')
         check('目录不是 git 仓库' in out and 'fixture registry conflict' not in out, out)
-        check(config.read_bytes() == before, '适配器仓库无效时修改了座位')
-        shutil.rmtree(home / 'ecosystem/adapters')
-        env['AIW_ADAPTERS_REPO'] = str(home / 'missing-adapters-origin')
+        check(config.read_bytes() == before, 'agent-use 仓库无效时修改了座位')
+        shutil.rmtree(home / 'ecosystem/agent-use')
+        env['AIW_AGENT_USE_REPO'] = str(home / 'missing-core-origin')
         config.unlink()
         out = ecosystem_install(home, env, '--with-agent-use')
         check('克隆失败' in out and not config.exists(), out)
@@ -995,6 +1004,59 @@ def install_doctor_agent_use_hint():
         check(disabled.returncode == 0 and hint in disabled.stdout, disabled.stdout)
 
 
+def doctor_antigravity_installation():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        registry = root / "registry.json"
+        agy = root / "agy"
+        local = root / "seats.local.json"
+        env = dict(os.environ, AIW_CONFIG=str(local), AGENT_USE_CONFIG=str(registry),
+                   ANTIGRAVITY_CLI_PATH=str(agy))
+        write_legacy_local(local, {"seats": {"antigravity": {
+            "kind": "agent_use", "provider": "antigravity",
+        }}})
+        command = [sys.executable, str(REPO / "ai_worker.py"), "doctor"]
+
+        registry.write_text('{"providers":{}}')
+        missing = inprocess_sh(command, env=env)
+        check("agent-use 座位 antigravity：provider 不在生效注册表中" in missing.stdout,
+              missing.stdout + missing.stderr)
+
+        registry.write_text('{"providers":{"antigravity":{"enabled":true}}}')
+        missing = inprocess_sh(command, env=env)
+        check(missing.returncode == 0 and "未找到可执行的 agy" in missing.stdout,
+              missing.stdout + missing.stderr)
+
+        write_legacy_local(local, {"seats": {"antigravity": {
+            "kind": "agent_use", "provider": "antigravity", "disabled": True,
+        }}})
+        disabled = inprocess_sh(command, env=env)
+        check(disabled.returncode == 0 and "agent-use 座位 antigravity：" not in disabled.stdout,
+              disabled.stdout + disabled.stderr)
+        registry.write_text('{"providers":{}}')
+        disabled = inprocess_sh(command, env=env)
+        check("agent-use 座位 antigravity：" not in disabled.stdout, disabled.stdout + disabled.stderr)
+
+        write_legacy_local(local, {"seats": {"antigravity": {
+            "kind": "agent_use", "provider": "antigravity",
+        }}})
+        registry.write_text('{"providers":{"antigravity":{"enabled":true}}}')
+        agy.mkdir()
+        directory = inprocess_sh(command, env=env)
+        check("未找到可执行的 agy" in directory.stdout, directory.stdout + directory.stderr)
+        agy.rmdir()
+        agy.touch()
+        agy.chmod(0o644)
+        non_executable = inprocess_sh(command, env=env)
+        check("未找到可执行的 agy" in non_executable.stdout,
+              non_executable.stdout + non_executable.stderr)
+        agy.chmod(0o755)
+        installed = inprocess_sh(command, env=env)
+        check(installed.returncode == 0 and "未找到可执行的 agy" not in installed.stdout
+              and "✓ antigravity agent-use:antigravity" in installed.stdout,
+              installed.stdout + installed.stderr)
+
+
 def repository_git_env_shell_guard():
     import ast
     import re
@@ -1017,7 +1079,7 @@ def install_sync_foreign_git_env():
     from support import git_history
     with tempfile.TemporaryDirectory() as td:
         t = Path(td)
-        home, clean_env, core, adapters = ecosystem_fixture(t)
+        home, clean_env, core, _ = ecosystem_fixture(t)
         caller_origin = git_template(t / 'caller-origin', {'marker': 'caller initial'})
         caller = t / 'caller'
         result = sh(['git', 'clone', str(caller_origin), str(caller)], env=clean_env)
@@ -1034,17 +1096,15 @@ def install_sync_foreign_git_env():
         env = dict(clean_env, GIT_DIR=str(caller / '.git'), GIT_WORK_TREE=str(caller))
         # Fresh installation exercises clone with a foreign repository environment.
         out = ecosystem_install(home, env, '--with-agent-use')
-        check(out.count('已克隆') == 2, out)
+        check(out.count('已克隆') == 1, out)
         check(caller_snapshot() == before, '安装克隆修改了调用方仓库')
-        check((home / 'adapter-installs').read_text() == 'installed\n', '未识别适配器仓库')
-        checkouts = (home / 'ecosystem/agent-use', home / 'ecosystem/adapters')
-        for upstream in (core, adapters):
-            git_history(upstream, [('install update', {'marker': 'install updated'},
+        check((home / 'agent-use-installs').read_text() == 'installed\n', '未调用 agent-use 安装脚本')
+        checkout = home / 'ecosystem/agent-use'
+        git_history(core, [('install update', {'marker': 'install updated'},
                                    '2026-10-13T02:00:00+07:00')], append=True)
         out = ecosystem_install(home, env, '--with-agent-use')
-        check(out.count('已更新（pull --ff-only）') == 2, out)
-        for checkout in checkouts:
-            check((checkout / 'marker').read_text() == 'install updated', '安装未更新正确仓库')
+        check(out.count('已更新（pull --ff-only）') == 1, out)
+        check((checkout / 'marker').read_text() == 'install updated', '安装未更新正确仓库')
         check(caller_snapshot() == before, '重复安装修改了调用方仓库')
 
         repo = home / '.claude/aiw'
@@ -1052,15 +1112,16 @@ def install_sync_foreign_git_env():
         result = sh(['git', 'clone', str(origin), str(t / 'aiw-clone')], env=clean_env)
         check(result.returncode == 0, result.stderr)
         shutil.copytree(t / 'aiw-clone/.git', repo / '.git')
-        for upstream in (origin, core, adapters):
+        for upstream in (origin, core):
             git_history(upstream, [('sync update', {'marker': 'sync updated'},
                                    '2026-10-13T03:00:00+07:00')], append=True)
         command = ['bash', str(repo / 'bin/aiw'), 'sync']
         result = sh(command, env=env)
-        check(result.returncode == 0 and result.stdout.count('已更新（pull --ff-only）') == 2,
+        check(result.returncode == 0 and result.stdout.count('已更新（pull --ff-only）') == 1,
               result.stdout + result.stderr)
-        for checkout in (repo, *checkouts):
-            check((checkout / 'marker').read_text() == 'sync updated', 'sync 未更新正确仓库')
+        for updated in (repo, checkout):
+            check((updated / 'marker').read_text() == 'sync updated', 'sync 未更新正确仓库')
+        check('agent-use-adapters 已停更' not in result.stdout, result.stdout)
         check(caller_snapshot() == before, 'sync 修改了调用方仓库')
         # A broken aiw upstream must still stop sync with Git's nonzero status.
         (repo / '.git/config').write_text('[core]\n repositoryformatversion = 0\n')
@@ -1081,16 +1142,25 @@ def sync_agent_use_repos():
         origin = git_template(t / 'aiw-origin', {'marker': 'initial'})
         check(sh(['git', 'clone', str(origin), str(t / 'clone')], env=env).returncode == 0, 'aiw fixture clone')
         shutil.copytree(t / 'clone/.git', repo / '.git')
+        legacy = home / 'ecosystem/adapters'
+        clone = sh(['git', 'clone', str(adapters), str(legacy)], env=env)
+        check(clone.returncode == 0, clone.stdout + clone.stderr)
+        before = sh(['git', '-C', str(legacy), 'rev-parse', 'HEAD'], env=env).stdout
         for upstream in (origin, core, adapters):
             git_history(upstream, [('next', {'marker': 'updated'}, '2026-10-13T01:00:00+07:00')], append=True)
         result = sh(['bash', str(repo / 'bin/aiw'), 'sync'], env=env)
         check(result.returncode == 0, result.stdout + result.stderr)
-        for checkout in (repo, home / 'ecosystem/agent-use', home / 'ecosystem/adapters'):
+        for checkout in (repo, home / 'ecosystem/agent-use'):
             check((checkout / 'marker').read_text() == 'updated', 'sync 未更新 ' + str(checkout))
+        check(result.stdout.count('agent-use-adapters 已停更') == 1, result.stdout)
+        check(not (legacy / 'marker').exists() and
+              sh(['git', '-C', str(legacy), 'rev-parse', 'origin/HEAD'], env=env).stdout == before,
+              'sync 更新了旧适配器或其远端引用')
         # Optional pull failures warn; aiw pull failures retain Git's exit status.
-        (home / 'ecosystem/adapters/.git/config').write_text('[core]\n repositoryformatversion = 0\n')
+        (home / 'ecosystem/agent-use/.git/config').write_text('[core]\n repositoryformatversion = 0\n')
         result = sh(['bash', str(repo / 'bin/aiw'), 'sync'], env=env)
-        check(result.returncode == 0 and '⚠ agent-use-adapters 更新失败' in result.stdout, result.stdout + result.stderr)
+        check(result.returncode == 0 and '⚠ agent-use 更新失败' in result.stdout
+              and result.stdout.count('agent-use-adapters 已停更') == 1, result.stdout + result.stderr)
         (repo / '.git/config').write_text('[core]\n repositoryformatversion = 0\n')
         expected = sh(['git', '-C', str(repo), 'pull', '--ff-only'], env=env)
         result = sh(['bash', str(repo / 'bin/aiw'), 'sync'], env=env)
@@ -1234,6 +1304,7 @@ CASES = {case.__name__: case for case in (
     install_agent_use_dangling_symlink_config,
     install_agent_use_registry_conflict,
     install_doctor_agent_use_hint,
+    doctor_antigravity_installation,
     repository_git_env_shell_guard,
     install_sync_foreign_git_env,
     sync_agent_use_repos,

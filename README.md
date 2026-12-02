@@ -165,7 +165,7 @@ If the rules feel too forceful, override them with personal rules, remove `@~/.c
 | `aiw off [30m/2h/3d/forever]` / `aiw on` / `aiw status` | Pause dispatch hints (until the next local midnight by default), resume, or check status; explicit assignments still work |
 | `aiw rate` | Rate an assignment: `aiw rate <run> ok\|fixed\|rework\|discard [--note text]`; find unrated runs with `aiw rate --pending` |
 | `aiw note` | Save an observation: `aiw note . "Check failed" --expected "Check passes" --evidence "test output"` |
-| `aiw sync` | Fast-forward aiw and installed agent-use/agent-use-adapters; rerun the installer to refresh rules/hooks |
+| `aiw sync` | Fast-forward aiw and installed agent-use components; rerun the installer to refresh rules/hooks |
 | `aiw gc` | Clean old archives (30 days by default); preview: `aiw gc 30 --dry-run` |
 
 </details>
@@ -175,16 +175,18 @@ If the rules feel too forceful, override them with personal rules, remove `@~/.c
 
 Want other subscriptions, local models or free models to share the work? [agent-use](https://github.com/Jerryx333/agent-use) connects any model you can use in a terminal in the same way with a few configuration lines, no code; when one is unavailable it tries the next in your order; original responses and execution records are saved for the main conversation to check.
 
-[agent-use-adapters](https://github.com/Jerryx333/agent-use-adapters) has ready-made Codex, Claude Code and OpenCode adapters. Install them with `~/.claude/aiw/install.sh --with-agent-use`, which also registers providers such as `opencode` in agent-use; add seats yourself in your local configuration. Built-in Codex / Claude Code seats work without these two repositories.
+Install agent-use with `~/.claude/aiw/install.sh --with-agent-use` and add seats in your local configuration. Use an active agent-use registry that includes the providers you enable.
+
+Use the [recommended example](docs/examples/seats.recommended.json) to add an optional Antigravity text seat. Install the official `agy` CLI and sign in, then set `disabled: false` for the seat in your local configuration. Use it only for non-sensitive text. The adapter cannot hard-disable built-in agy tools and discards the result if it detects a tool or subagent call.
 
 ```mermaid
 flowchart LR
     main["Main session: plan and verify"] --> aiw["aiw: seats / roles / fallback"]
     aiw --> cli["Built-in CLI seats: Codex / Claude Code"]
     aiw --> au["agent-use: provider dispatch"]
-    au --> adapters["agent-use-adapters: ready-made adapters"]
+    au --> adapters["Built-in provider adapters"]
     au --> custom["Custom CLI adapter"]
-    adapters --> tools["Codex / Claude Code / OpenCode CLI"]
+    adapters --> tools["Codex / Claude Code / OpenCode / Antigravity CLI"]
     custom --> other["Your CLI"]
 ```
 

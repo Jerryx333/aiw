@@ -113,7 +113,8 @@ aiw doctor
 
 各段用途：
 
-- `seats`：内置 CLI 从公开配置继承；额外的 `opencode` 是可选的只读文本座位，provider 是 agent-use-adapters 提供的 `opencode`，默认 `disabled: true`。安装适配器和 CLI 后再改成 false，验证 provider 能调用。空 `model` 使用适配器默认模型；`free_only` 只标注免费，`free_guard` 调用后检测收费，不能保证零费用；当前模型级停用记录不会过滤 OpenCode 默认/备选模型。
+- `seats`：内置 CLI 从公开配置继承；额外的 `opencode` 是可选的只读文本座位，provider 是 agent-use 提供的 `opencode`，默认 `disabled: true`。安装 agent-use 和 OpenCode CLI 后再改成 false，验证 provider 能调用。空 `model` 使用适配器默认模型；`free_only` 只标注免费，`free_guard` 调用后检测收费，不能保证零费用；当前模型级停用记录不会过滤 OpenCode 默认/备选模型。
+- Antigravity 是可选文本座位，默认 `disabled: true`。安装官方 `agy` CLI 并登录后，在本地座位配置里改为 `disabled: false`。只用于非敏感文本。适配器无法硬关闭 agy 内置工具，检测到工具或子代理调用时会作废本次产物。
 - `roles`：按主会话身份排候选。Claude/default 的 write 首选 Codex，再用 claude-write；Codex 的 write 为空，自己改文件。review 优先另一个家族；draft 优先可选文本座位，停用时跳过并用 CLI。review/draft 强制只读。
 - `fallback`：写单在写座位之间顶替（含 workspace agent_use，跳过文本座位），CLI 只读单在两个只读座位间顶替；可选文本座位失败后可用只读 CLI。顶替仅用于支持的失败类别，不保证每种错误都重试；每日成功顶替上限继承公开配置。只读角色即使顶替也保持只读。
 - `panel_default` / `panel_free`：默认会诊列两家 CLI 加可选文本座位，免费名单只列 opencode；不启用文本座位时 `--free` 不足两家，不能构成会诊。默认会诊排除主会话后也可能只剩一家。

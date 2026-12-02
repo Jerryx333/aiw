@@ -75,9 +75,11 @@ One-command setup:
 ~/.claude/aiw/install.sh --with-agent-use
 ```
 
-This clones or fast-forwards the public core and [agent-use-adapters](https://github.com/Jerryx333/agent-use-adapters), and runs the adapter installer. A successful install registers providers such as `opencode` through adapters. To use it as a seat, add it yourself in `~/.config/aiw/seats.local.json` (or `AIW_CONFIG`); see the examples below. Adapter clone or install failures (such as registry conflicts) warn while the overall install continues and the existing registry is preserved. Install and log in to the CLI separately as required. Combine this option with `--claude-hook=plugin` if needed.
+This clones or fast-forwards agent-use and runs its own `scripts/install.sh` to register providers such as `opencode` and `antigravity`. If `dispatcher.json` is a symlink to the legacy adapter checkout, the installer preserves the link and asks you to delete it manually, then rerun `install.sh --with-agent-use`. Add seats yourself in `~/.config/aiw/seats.local.json` (or `AIW_CONFIG`) and install and sign in to each CLI as required. You can combine this option with `--claude-hook=plugin`.
 
-The core defaults to `~/.local/share/agent-use`, retaining an existing `~/code/ai/agent-use` when the new path is absent (`AGENT_USE_HOME` overrides it); adapters default to the resolved core directory’s sibling `agent-use-adapters` (`AIW_ADAPTERS_HOME` overrides it). `aiw sync` also fast-forwards both installed Git repositories; their failures only warn. `free_only` labels the seat in doctor; `free_guard` disables a seat or model on evidence of charges. Free model selection is handled by the adapter; OpenCode model-level disable records currently do not filter dispatcher default/fallback models.
+Agent-use defaults to `~/.local/share/agent-use` and uses an existing `~/code/ai/agent-use` if the default path is absent. Set `AGENT_USE_HOME` to override this location. After updating aiw itself, `aiw sync` fast-forwards an existing agent-use Git checkout and warns if that update fails. For a remaining legacy adapter checkout, it only prints a notice that maintenance has ended. `AIW_ADAPTERS_HOME` overrides the legacy adapter path used for symlink detection during installation and for the deprecation notice during sync. `free_only` labels the seat in doctor. `free_guard` disables a seat or model on evidence of charges. The adapter selects free models. OpenCode model-level disable records currently do not filter the dispatcher’s default or fallback models.
+
+The Antigravity seat in [`docs/examples/seats.recommended.json`](examples/seats.recommended.json) is disabled by default. Install the official `agy` CLI and sign in before enabling it.
 
 For manual setup, follow these steps:
 
