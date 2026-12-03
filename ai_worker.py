@@ -733,6 +733,80 @@ class ActivityTimeout(subprocess.TimeoutExpired):
 
 WORK_SCAN_SKIP = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__",
                             ".next", ".cache", ".tox", ".gradle", "target"})
+HUMAN_WAIT_TIMEOUT = 2700
+PROCESS_SCAN_UNAVAILABLE = object()
+# ps flattens argv, so grep's search terms can appear without their shell quotes.
+CHROME_HANDOFF = re.compile(
+    r"""^(?!(?:\S*/)?(?:grep|egrep|fgrep|rg)(?=\s|$))(?:.*?\s)?"""
+    r"""(?:[^\s'"]*/)?chrome-use(?:@[^\s/'"]+)?(?:\s+--\S+(?:\s+(?!--)\S+)??)*?\s+session\s+handoff(?=\s|$)"""
+)
+
+
+def human_wait_command(pid, patterns):
+    if sys.platform not in ("darwin", "linux"):
+        return PROCESS_SCAN_UNAVAILABLE
+    try:
+        processes = subprocess.run(
+            ["/bin/ps", "-axww", "-o", "pid=,ppid=,pgid=,command="],
+            capture_output=True, text=True, errors="replace", timeout=2, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return PROCESS_SCAN_UNAVAILABLE
+    pending = [pid]
+    children = {}
+    commands = {}
+    for line in processes.stdout.splitlines():
+        fields = line.split(None, 3)
+        if len(fields) != 4 or not all(field.isascii() and field.isdecimal() for field in fields[:3]):
+            continue
+        child, parent, group = map(int, fields[:3])
+        if group == pid:
+            pending.append(child)
+        children.setdefault(parent, []).append(child)
+        commands[child] = fields[3]
+
+    visited = set()
+    while pending:
+        child = pending.pop()
+        if child in visited:
+            continue
+        visited.add(child)
+        command = commands.get(child, "")
+        if command and any(pattern.search(command) for pattern in patterns):
+            return command
+        pending.extend(children.get(child, ()))
+    return None
+
+
+def human_wait_detail(command):
+    handoff = CHROME_HANDOFF.search(command)
+    if handoff is None:
+        return "自定义等人进程", "请完成待处理的操作"
+    options = command[handoff.end():]
+    # ps flattens argv. Never emit condition values (URLs/selectors may contain
+    # credentials), unknown flags, or free text that looks like a credential.
+    note_match = re.search(r"(?:^|\s)--note(?:=|\s+)(.*?)(?=\s+-\S|$)", options)
+    note = note_match[1].strip() if note_match else ""
+    if (not note or not note.isprintable() or re.search(
+            r"(?i)[:=/@]|\b(?:bearer|token|password|secret|api[-_ ]?key)\b|[\w-]{24,}", note)):
+        note = ""
+    conditions = re.findall(r"(?:^|\s)(--until-(?:url|text|gone|change))(?=\s|=|$)", options)
+    detail = " ".join(("chrome-use session handoff", *dict.fromkeys(conditions)))
+    return (f"{detail} --note {note[:160]}" if note else detail,
+            note[:160] or "请完成浏览器中的待处理操作")
+
+
+def notify_human_wait(message):
+    if sys.platform == "darwin":
+        try:
+            subprocess.run(
+                ["/usr/bin/osascript", "-e", "on run argv",
+                 "-e", 'display notification (item 1 of argv) with title "aiw"',
+                 "-e", "end run", message],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if discord_channel():
+        send_discord(message)
 
 
 def activity_snapshot(root, skip=(), excluded=None):
@@ -763,7 +837,7 @@ def activity_snapshot(root, skip=(), excluded=None):
 
 
 class RunActivity:
-    def __init__(self, seat, run_dir, out_dir, workdir, transcript):
+    def __init__(self, seat, run_dir, out_dir, workdir, transcript, *, config=None):
         self.seat = seat
         self.run_dir = run_dir
         self.out_dir = out_dir
@@ -771,6 +845,10 @@ class RunActivity:
         self.state = STATE.resolve()
         self.transcript = transcript
         self.transcript_size = 0
+        self.human_timeout = (config or {}).get("human_wait_timeout", HUMAN_WAIT_TIMEOUT)
+        self.human_patterns = (CHROME_HANDOFF, *map(re.compile, SEATS.get("human_wait_patterns", ())))
+        self.human_since = None
+        self.human_total = 0.0
         self.run_files = self.scan_run()
         self.work_files = self.scan_work()
 
@@ -786,13 +864,37 @@ class RunActivity:
     def warn(self, elapsed, timeout):
         print(f"[ai-worker] 提醒：{self.seat} 已 {elapsed:.0f} 秒无动静，再 {timeout:g} 秒无动静将停止",
               file=sys.stderr, flush=True)
+        self.update_inflight({"idle_warned": now()})
+
+    def update_inflight(self, fields, *, clear=()):
         inflight = STATE / "inflight" / f"{os.getpid()}.json"
         try:
             data = load_json(inflight, None, strict=False)
             if isinstance(data, dict):
-                save_json(inflight, {**data, "idle_warned": now()})
+                for field in clear:
+                    data.pop(field, None)
+                save_json(inflight, {**data, **fields})
         except OSError as error:
-            print(f"[ai-worker] 警告：写 idle_warned 失败：{error}", file=sys.stderr)
+            print(f"[ai-worker] 警告：写活动状态失败：{error}", file=sys.stderr)
+
+    def enter_human_wait(self, moment, command):
+        self.human_since = moment
+        detail, note = human_wait_detail(command)
+        print(f"[ai-worker] 等人：{self.seat} 正在等用户操作浏览器（{detail}），最多等 {self.human_timeout} 秒",
+              file=sys.stderr, flush=True)
+        self.update_inflight({"waiting_human": {"since": now(), "detail": detail}})
+        run = self.run_dir.name if self.run_dir is not None else self.seat
+        message = f"aiw {run} 在等你操作浏览器：{note}"
+        threading.Thread(target=notify_human_wait, args=(message,), daemon=True).start()
+
+    def leave_human_wait(self, moment):
+        if self.human_since is not None:
+            self.human_total += moment - self.human_since
+            self.human_since = None
+            self.update_inflight({"human_wait_total": round(self.human_total, 3)}, clear=("waiting_human",))
+
+    def human_result(self):
+        return {"human_wait_s": round(self.human_total, 3)} if self.human_total >= 0.0005 else {}
 
 
 class ProcessOutput:
@@ -837,12 +939,44 @@ class ProcessOutput:
         next_files = started
         work_interval = max(0.5, min(5, timeout / 2))
         next_work = started + work_interval
+        scan = None
+        command = PROCESS_SCAN_UNAVAILABLE
+
+        def scan_processes():
+            nonlocal command
+            command = human_wait_command(self.process.pid, activity.human_patterns)
+
         while True:
             if all(not reader.is_alive() for reader in self.readers) and self.process.poll() is not None:
                 return self.drain()
             moment = time.monotonic()
-            if moment - started >= 4 * timeout:
-                raise ActivityTimeout(self.process.args, timeout, "total", moment - started)
+            if activity.human_since is None:
+                elapsed = moment - started - activity.human_total
+                if elapsed >= 4 * timeout:
+                    raise ActivityTimeout(self.process.args, timeout, "total", elapsed)
+            if scan is not None and not scan.is_alive():
+                scan = None
+                if command is PROCESS_SCAN_UNAVAILABLE:
+                    pass  # A missed sample neither starts nor ends a wait.
+                elif command is not None:
+                    if activity.human_since is None:
+                        activity.enter_human_wait(moment, command)
+                elif activity.human_since is not None:
+                    activity.leave_human_wait(moment)
+                    last, warned = moment, False
+            scan_work = moment >= next_work
+            if scan_work:
+                next_work = moment + work_interval
+                if scan is None:
+                    command = PROCESS_SCAN_UNAVAILABLE
+                    scan = threading.Thread(target=scan_processes, daemon=True)
+                    scan.start()
+            if activity.human_since is not None:
+                elapsed = moment - activity.human_since
+                if elapsed >= activity.human_timeout:
+                    raise ActivityTimeout(self.process.args, timeout, "human", elapsed)
+                time.sleep(0.05)
+                continue
             observed = max(self.last_bytes)
             if moment >= next_files:
                 next_files = moment + min(1, timeout / 4)
@@ -860,8 +994,7 @@ class ProcessOutput:
                             activity.transcript_size = size
                         except OSError:
                             pass
-            if activity.workdir is not None and moment >= next_work:
-                next_work = moment + work_interval
+            if activity.workdir is not None and scan_work:
                 files = activity.scan_work()
                 if files != activity.work_files:
                     activity.work_files = files
@@ -870,8 +1003,9 @@ class ProcessOutput:
             if observed > last:
                 last, warned = observed, False
             current = time.monotonic()
-            if current - started >= 4 * timeout:
-                raise ActivityTimeout(self.process.args, timeout, "total", current - started)
+            elapsed = current - started - activity.human_total
+            if elapsed >= 4 * timeout:
+                raise ActivityTimeout(self.process.args, timeout, "total", elapsed)
             idle = current - last
             if idle >= timeout and not warned:
                 activity.warn(idle, timeout)
@@ -912,7 +1046,13 @@ def run_group(argv, timeout: float, *, activity=None, **kw) -> subprocess.Comple
                 if activity is not None:
                     output = ProcessOutput(p)
             with interruptible_signals():
-                out, err = output.wait(timeout, activity, started) if output else p.communicate(timeout=timeout)
+                if output is None:
+                    out, err = p.communicate(timeout=timeout)
+                else:
+                    try:
+                        out, err = output.wait(timeout, activity, started)
+                    finally:
+                        activity.leave_human_wait(time.monotonic())
         except RunInterrupted as e:
             with deferred_signals():
                 if p is not None:
@@ -2438,8 +2578,9 @@ def agent_use_supports_workspace(script: Path) -> bool:
 
 
 def run_agent_use_files(cfg, script, task, out_dir, run_dir, workdir, timeout, ro=True, text=False, *, seat=None) -> dict:
+    human_timeout = cfg.get("human_wait_timeout", HUMAN_WAIT_TIMEOUT)
     argv = [sys.executable, "-B", str(script), str(task), str(out_dir),
-            "--order", cfg["provider"], "--timeout", str(4 * timeout)]
+            "--order", cfg["provider"], "--timeout", str(4 * timeout + human_timeout)]
     if cfg.get("model"):
         argv += ["--model", f"{cfg['provider']}={cfg['model']}"]
     if "fallback_models" in cfg:
@@ -2455,12 +2596,13 @@ def run_agent_use_files(cfg, script, task, out_dir, run_dir, workdir, timeout, r
         argv.append("--require-no-tools")
     t0 = time.time()
     timeout_error = None
-    activity = RunActivity(seat or cfg["provider"], run_dir, out_dir, Path(workdir) if not ro else None, None)
+    activity = RunActivity(seat or cfg["provider"], run_dir, out_dir, Path(workdir) if not ro else None, None,
+                           config=cfg)
     try:
         p = run_group(argv, timeout, cwd=workdir, stdin=subprocess.DEVNULL,
                       env=child_env(run_dir / 'scratch' if run_dir else None), activity=activity)
     except RunInterrupted as e:
-        e.result.update(run_dir=str(run_dir) if run_dir is not None else None)
+        e.result.update(activity.human_result(), run_dir=str(run_dir) if run_dir is not None else None)
         raise
     except ActivityTimeout as e:
         timeout_error = e
@@ -2485,7 +2627,7 @@ def run_agent_use_files(cfg, script, task, out_dir, run_dir, workdir, timeout, r
     attempts = status.get("attempts")
     attempts = attempts if isinstance(attempts, list) else []
     att = attempts[-1] if attempts and isinstance(attempts[-1], dict) else {}
-    version_fields = {}
+    version_fields = activity.human_result()
     if "scheduler_versions" in status:
         # Optional diagnostics must never prevent protocol validation/fallback.
         try:
@@ -2970,12 +3112,12 @@ def _run_seat(seat: str, prompt: str, workdir: str, timeout: int, ro: bool, effo
     t0 = time.time()
     timeout_error = None
     activity = RunActivity(seat, run_dir, None, Path(workdir) if not ro else None,
-                           live_transcript(claude_session, seat_adapter(seat), env))
+                           live_transcript(claude_session, seat_adapter(seat), env), config=SEATS["seats"][seat])
     try:
         p = run_group(argv, timeout, cwd=workdir, stdin=subprocess.DEVNULL, env=env, activity=activity)
         rc, out, err = p.returncode, p.stdout, p.stderr
     except RunInterrupted as e:
-        e.result.update(run_dir=str(run_dir) if run_dir is not None else None)
+        e.result.update(activity.human_result(), run_dir=str(run_dir) if run_dir is not None else None)
         raise
     except ActivityTimeout as e:
         rc, out, err = 124, e.stdout or "", e.stderr or ""
@@ -2991,6 +3133,7 @@ def _run_seat(seat: str, prompt: str, workdir: str, timeout: int, ro: bool, effo
     elif rc != 0 and out.strip():
         err = err + "\n[stdout] " + out.strip()[-500:]
     return {"rc": rc, "out": out, "err": err, "kind": "timeout" if timeout_error else classify(rc, out, err), "output_saved": output_saved,
+            **activity.human_result(),
             **({"timeout_reason": timeout_error.reason, "timeout_s": timeout} if timeout_error else {}),
             "secs": secs, "run_dir": str(run_dir) if run_dir is not None else None,
             **({"token_fields": token_fields} if token_fields is not None else {}),
@@ -4177,7 +4320,7 @@ def _dispatch(inflight: Path | None, attempt: dict, *, before_execute=None, stac
                     token_fields = run_tokens(s, r)
                     ledger({**actual_fields, **repo_fields, **change_fields, **verify_fields, **({"agent_use_versions": r["agent_use_versions"]} if "agent_use_versions" in r else {}), **({"findings_n": len(parsed["observations"])} if parsed is not None else {}), **declared_fields(raw_output if r["kind"] in ("ok", "format") else None), "via": via, **effort_fields, "seat": seat, "actual": s, "prompt": prompt_id, "ro": actual_ro, "model": r.get("model") or SEATS["seats"][s].get("model") or "default",
                             "run_dir": r.get("run_dir"),
-                            **{key: r[key] for key in ('capabilities', 'delivery', 'timeout_reason', 'timeout_s') if key in r},
+                            **{key: r[key] for key in ('capabilities', 'delivery', 'timeout_reason', 'timeout_s', 'human_wait_s') if key in r},
                             "kind": r["kind"], "rc": r["rc"], "secs": r["secs"], "substituted": s != seat,
                             "err_tail": r["err"][-300:],
                             **({"forward_refused": forward_refused} if forward_refused else {}),
