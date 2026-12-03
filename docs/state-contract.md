@@ -86,6 +86,7 @@ worker 在首次写 JSON 前创建或打开同名 `<pid>.lock` 并持有 `fcntl.
 | executor | 可选字符串；转发单固定为 `forward`，旧记录和本机单不写此字段 |
 | forward_host | 转发单的远端主机展示名，来自 `forward.json` 的字符串 `host`，缺失或类型错误为 null；不替代本机 `host` |
 | kind | 结果类别；判断成功只看 `kind == "ok"`，失败类型也以 kind 为准，如 `timeout`、`format`、`auth`、`transient`（供应商单次失败，顶替但不熔断）、`interrupted`、`skipped_breaker`、`missing_seat`（本机和执行端都没有点名座位，未执行） |
+| timeout_reason, timeout_s | aiw 主动停止执行时写入。原因是连续无动静 `idle` 或达到总上限 `total`，秒数是该次尝试生效的 T。 |
 | rc | 该次尝试的子进程退出码，不是 aiw 的最终退出码；跳过记录可为 null，不作为已完成尝试统计 |
 | secs | 本次尝试耗时秒数 |
 | err_tail | 错误输出最后 300 个字符，流水展示最后一行；跳过记录可能缺失 |

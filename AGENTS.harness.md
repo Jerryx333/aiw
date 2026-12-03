@@ -6,9 +6,11 @@
 
 | 角色 | 用途 | 命令 |
 |---|---|---|
-| write | 改代码（Codex 主会话改文件自己做） | `aiw write <workdir> 1200 <prompt文件>` |
-| review | 只读评审、整仓分析、找代码 | `aiw review <workdir> 900 <prompt文件>` |
-| draft | 起草、改写、摘要、长材料提炼的兜底 | `aiw draft <workdir> 600 <prompt文件> --attach 文件` |
+| write | 改代码（Codex 主会话改文件自己做） | `aiw write <workdir> <prompt文件>` |
+| review | 只读评审、整仓分析、找代码 | `aiw review <workdir> <prompt文件>` |
+| draft | 起草、改写、摘要、长材料提炼的兜底 | `aiw draft <workdir> <prompt文件> --attach 文件` |
+
+超时秒数 `T` 可省略，旧写法仍可显式填写。默认先用座位的 `default_timeout`（可在 `seats.local.json` 中覆盖，须为正整数秒），其次按角色取 write 2400、review 1800、draft 1200。点名座位缺省 1800。连续无动静到 T 提醒、到 2T 停止，运行到 4T 触发总上限。停止时保留已有产出，返回 124，并在账本记录 `timeout_reason`（`idle` 或 `total`）和实际使用的 `timeout_s`。
 
 座位映射见 `aiw doctor`。review/draft 强制只读。默认先单独将说明写成 UTF-8 普通文件，再用文件路径派单；写文件和派单分两次工具调用，不用 stdin、heredoc、管道或变量传说明。命令只写派单本身，参数及选项使用确定值。
 

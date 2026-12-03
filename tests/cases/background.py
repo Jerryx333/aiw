@@ -76,7 +76,7 @@ def background_success_and_parallel():
         t = Path(td)
         env, wd, prompt = fixture(t, FAKE_AU_QODER="brief")
         a = aiw("qoder", str(wd), "30", str(prompt), "--ro", "--background", env=env)
-        b = aiw("qoder", str(wd), "30", "-", "--background", "--ro", env=env, input="STDIN_MARKER")
+        b = aiw("qoder", str(wd), "-", "--background", "--ro", env=env, input="STDIN_MARKER")
         check(a.returncode == 0 and b.returncode == 0, a.stderr + b.stderr)
         check("会通知本会话 pi-1a2b3c4d" in a.stdout and "不用轮询" in a.stdout, a.stdout)
         first, second = job_id(a.stdout), job_id(b.stdout)

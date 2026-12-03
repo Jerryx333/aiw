@@ -4,7 +4,9 @@ Start with the [README](../README.md) to see what problems it solves; this guide
 
 ## Roles and single CLI installations
 
-Use `aiw write|review|draft <workdir> <timeout> <prompt>`. Run `aiw doctor` to see which seat each role resolves to.
+Use `aiw write|review|draft <workdir> [timeout_s] <prompt>`. Run `aiw doctor` to see which seat each role resolves to.
+
+The timeout in seconds (`T`) is optional. The seat’s positive-integer `default_timeout` takes precedence and can be overridden in `seats.local.json`. Without a seat override, write uses 2400, review 1800, draft 1200, and a named seat 1800. The worker warns after T seconds of inactivity, stops after 2T seconds of inactivity, and stops at 4T total even while active. A timeout exits with 124, preserves partial output, and records `timeout_reason` (`idle` or `total`) and the effective `timeout_s` in the ledger.
 
 | Main session | write candidates | review candidates | draft candidates |
 |---|---|---|---|

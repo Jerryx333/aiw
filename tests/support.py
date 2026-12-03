@@ -361,20 +361,6 @@ def popen(*a, **kw):
     if a[0][:2] == [sys.executable, '-c'] and a[0][2] == w.WATCHDOG_CODE:
         return p
     pidfile.write_text(str(p.pid))
-    if mode != 'startup':
-        original_communicate = p.communicate
-        first = True
-        def communicate(*args, **kwargs):
-            nonlocal first
-            if first:
-                first = False
-                output_ready(p)
-                # timeout 仍由真实 communicate 抛出，走生产清理及输出捕获。
-                # 其余模式等待真实 communicate 收齐输出，再进入归档/账本钩子；
-                # 上限只防挂死，不让原来的 1 秒超时抢先改变测试窗口。
-                kwargs['timeout'] = 0 if mode == 'timeout' else 120
-            return original_communicate(*args, **kwargs)
-        p.communicate = communicate
     if mode == 'startup':
         assert w.DEFERRED_DEPTH > 0, '启动窗口未延迟信号'
         output_ready(p)

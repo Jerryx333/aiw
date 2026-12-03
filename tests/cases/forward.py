@@ -418,11 +418,11 @@ def forward_skips_local_only_seat():
 def forward_stdin_prompt():
     with tempfile.TemporaryDirectory() as td:
         t = Path(td); cmd, env, wd, script = fixture(t)
-        call = cmd[:]; call[5] = '-'
+        call = cmd[:4] + ['-'] + cmd[6:]
         r = sh(call, env=env, input='FORWARD_STDIN_MARKER')
         check(r.returncode == 0 and 'forward stdout' in r.stderr + r.stdout, r)
         data = json.loads((t / 'called').read_text()); run = Path(data['env']['AIW_FORWARD_RUN_DIR'])
-        check(data['argv'][4] == str(run / 'forward-prompt.md'), data['argv'])
+        check(data['argv'][3:5] == ['1800', str(run / 'forward-prompt.md')], data['argv'])
         snapshot = json.loads((run / 'snapshot.json').read_text())
         check(snapshot['prompt'] == 'FORWARD_STDIN_MARKER', snapshot['prompt'])
         check(snapshot['stdin_null'], '转发命令拿到了调用方的标准输入')

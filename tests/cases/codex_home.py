@@ -288,11 +288,11 @@ def codex_adapter_alias():
         check(r.returncode == 0 and 'skills.include_instructions=false' not in (root / 'args').read_text(), r.stderr)
         script = ('import ai_worker as w\n'
                   'def run(*a, **k):\n'
-                  ' raise w.subprocess.TimeoutExpired(a[0], a[1], output="", stderr="tokens used\\n123\\n")\n'
+                  ' raise w.ActivityTimeout(a[0], a[1], "idle", 2, output="", stderr="tokens used\\n123\\n")\n'
                   'w.run_group=run\nraise SystemExit(w.main())')
         for seat, adapted in (('codex-high', True), ('plain', False)):
             r = run(seat, script=script)
-            check(r.returncode == 124 and row()['err_tail'] == 'timeout', r.stderr)
+            check(r.returncode == 124 and row()['err_tail'] == 'timeout (idle 2s)', r.stderr)
             check((row().get('tokens') == {'source': 'stderr', 'uncached_plus_output': 123}) == adapted,
                   '别名超时 token 解析错误')
         # plain 认证失败后由别名执行，提醒与 token 必须按 actual 判断。

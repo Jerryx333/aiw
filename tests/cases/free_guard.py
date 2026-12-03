@@ -699,11 +699,11 @@ for source in ('none', 'stderr', 'reason', 'credits', 'models'):
         if source == 'credits': att['credits'] = 2
         if source == 'models': att['model_attempts'] = [{'reason': 'not_free', 'requested_model': 'x-free'}]
         (out / 'status.json').write_text(json.dumps({'attempts': [att]}))
-        raise subprocess.TimeoutExpired(argv, 31, stderr=b'HTTP 402' if source == 'stderr' else b'ordinary error')
+        raise w.ActivityTimeout(argv, 1, 'idle', 2, stderr='HTTP 402' if source == 'stderr' else 'ordinary error')
     w.run_group = timeout
     r = w.run_agent_use('opencode', 'test', '.', 1)
-    assert (r['kind'], r['rc'], r['err'], r['out']) == ('timeout', 124, 'timeout (outer)', ''), r
-    assert Path(r['run_dir'], 'stderr.txt').read_text() == ('HTTP 402' if source == 'stderr' else 'ordinary error')
+    assert (r['kind'], r['rc'], r['err'], r['out']) == ('timeout', 124, 'timeout (idle 2s)', ''), r
+    assert Path(r['run_dir'], 'stderr.txt').read_text() == ('HTTP 402' if source == 'stderr' else 'ordinary error') + '\ntimeout (idle 2s)\n'
     key = 'opencode:x-free' if source == 'models' else 'opencode'
     assert (key in w.load_json(w.STATE / 'disabled.json', {})) == (source != 'none'), r
     w.enable_seat(key)

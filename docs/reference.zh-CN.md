@@ -6,7 +6,7 @@
 
 可选 `forward.runner_hosts` 指定执行端，例如 `{"forward": {"command": ["<命令>"], "runner_hosts": ["runner-host"]}}`。该字段必须是字符串数组，每个元素去空白后非空；允许空数组。比较时本机 `socket.gethostname()` 和配置值均取第一个 `.` 之前的短名并忽略大小写，配置值可写 FQDN（如 `runner-host.example.invalid`）。转发启用且名单非空时，仅名单内机器进行 freecheck；缺失或空数组保持原行为。`AIW_FORWARD` 只覆盖 command，不改变名单；command 为空或 `AIW_NO_FORWARD=1` 时仍在本机探测。该名单不限制普通派单转发，执行端仍可通过转发命令 rc=69 回退本机。doctor 对非执行端追加「本机非执行端，freecheck 跳过」，不显示名单内容。
 
-四个位置参数的 `aiw <role|seat> <workdir> <timeout> <prompt> ...` 派单及 panel/map 子单均可转发；`--worktree` 单和 doctor、enable、goal、slot、rate、note、status、errand 等子命令不转发。转发前校验跑腿供应商与顶替链（跑腿供应商只能走 `aiw errand`）、通用参数、prompt 和附件，角色先按本机执行的相同规则解析，再构造顶替链；未指定 `--chain` 的点名座位先检查本机 `main_exclude`，再检查本机配置的停用（`disabled: true` 或 `disabled_by_user`）：停用的座位不转发，rc=2，不顶替（执行端看不到本机的停用）；允许远端独有、未列入本机 SEATS 的座位。转发时把本机配置停用的座位（`disabled: true` 或 `disabled_by_user`）和上游带来的 `AIW_SKIP_SEATS` 合在一起，用逗号连成 `AIW_SKIP_SEATS` 交给转发命令；执行端把其中的座位当作停用（带链执行时逐项跳过），所以按角色派单也不会选到发起端停用的座位。没有停用座位时不带这个变量。转发自动携带去重保序的 `--chain seat-a,seat-b,…`；点名座位（非 `write`/`review`/`draft`）只送该座位本身并加 `--no-fallback`，本机备用链只在退回本机后使用。接收端在起任何进程前核对该座位：不存在、配置/用户/派单方停用、入口未安装或熔断时返回退出码 **66**，不换链上其它座位。发起端收到 66 后改在本机执行，并在 stderr 和账本 `forward_refused` 写明原因；本机也没有该座位时返回 64，错误信息写明两台都没有。角色派单仍只按这条链尝试、可顺序顶替，不重解析角色或展开自己的 fallback；链上未知座位在 stderr 说明并跳过，停用、熔断、每日上限及写入能力检查仍生效。启用 `agent-runtime-v1` 时，点名座位的身份描述带 `exact`，远端须有同名等价行，或执行内容与权限档都相同的唯一一行（两台座位名按各自账号叫法生成，见 docs/agent-runtime.md），不能用内容不同的别名顶替；都没有时以 66 明确拒收，发起端改在本机执行。其他身份核对错误返回 64，不重跑。手写 `--chain` 的本地执行语义相同，与 `--no-fallback` 同用时只取链首；链为空或座位名含非法字符时返回 64，不执行。
+`aiw <role|seat> <workdir> [timeout_s] <prompt> ...` 派单及 panel/map 子单均可转发；`--worktree` 单和 doctor、enable、goal、slot、rate、note、status、errand 等子命令不转发。转发前校验跑腿供应商与顶替链（跑腿供应商只能走 `aiw errand`）、通用参数、prompt 和附件，角色先按本机执行的相同规则解析，再构造顶替链；未指定 `--chain` 的点名座位先检查本机 `main_exclude`，再检查本机配置的停用（`disabled: true` 或 `disabled_by_user`）：停用的座位不转发，rc=2，不顶替（执行端看不到本机的停用）；允许远端独有、未列入本机 SEATS 的座位。转发时把本机配置停用的座位（`disabled: true` 或 `disabled_by_user`）和上游带来的 `AIW_SKIP_SEATS` 合在一起，用逗号连成 `AIW_SKIP_SEATS` 交给转发命令；执行端把其中的座位当作停用（带链执行时逐项跳过），所以按角色派单也不会选到发起端停用的座位。没有停用座位时不带这个变量。转发自动携带去重保序的 `--chain seat-a,seat-b,…`；点名座位（非 `write`/`review`/`draft`）只送该座位本身并加 `--no-fallback`，本机备用链只在退回本机后使用。接收端在起任何进程前核对该座位：不存在、配置/用户/派单方停用、入口未安装或熔断时返回退出码 **66**，不换链上其它座位。发起端收到 66 后改在本机执行，并在 stderr 和账本 `forward_refused` 写明原因；本机也没有该座位时返回 64，错误信息写明两台都没有。角色派单仍只按这条链尝试、可顺序顶替，不重解析角色或展开自己的 fallback；链上未知座位在 stderr 说明并跳过，停用、熔断、每日上限及写入能力检查仍生效。启用 `agent-runtime-v1` 时，点名座位的身份描述带 `exact`，远端须有同名等价行，或执行内容与权限档都相同的唯一一行（两台座位名按各自账号叫法生成，见 docs/agent-runtime.md），不能用内容不同的别名顶替；都没有时以 66 明确拒收，发起端改在本机执行。其他身份核对错误返回 64，不重跑。手写 `--chain` 的本地执行语义相同，与 `--no-fallback` 同用时只取链首；链为空或座位名含非法字符时返回 64，不执行。
 
 命令使用 argv 调用，不经过 shell：
 
@@ -29,7 +29,7 @@ panel/map 子单追加 `--no-findings`，远端不收集观察记录。panel 保
 
 ## 角色与单家安装
 
-使用 `aiw write|review|draft <workdir> <timeout> <prompt>`；角色解析到哪个座位见 `aiw doctor`。
+使用 `aiw write|review|draft <workdir> [timeout_s] <prompt>`；角色解析到哪个座位见 `aiw doctor`。
 
 | 主会话身份 | write 候选顺序 | review 候选顺序 | draft 候选顺序 |
 |---|---|---|---|
@@ -159,7 +159,7 @@ errand 名单从 跑腿根目录下的 `config/errands.json` 的 providers 读�
 - 最后一次 attempt 的 `credits` 是数字且大于 0；字符串或布尔值不算。
 - stderr/err 命中 `HTTP/status/code/error 402`、`402 payment`、`payment required`、`insufficient balance/funds/credit/credits`、`余额不足`、`请充值`、`需要付费`、`开通会员`、`付费会员`。
 
-普通 quota、rate limit，以及 “You exceeded your current quota, please check your plan and billing details” 不算收费，保留原熔断逻辑。收费成功的产出照常返回（rc 0），stderr 告警；收费失败继续原顶替链。外层超时即使发现收费，仍返回 `timeout` / rc 124 / `timeout (outer)`。
+普通 quota、rate limit，以及 “You exceeded your current quota, please check your plan and billing details” 不算收费，保留原熔断逻辑。收费成功的产出照常返回（rc 0），stderr 告警；收费失败继续原顶替链。外层超时即使发现收费，仍返回 `timeout` / rc 124，并记录外层停止的原因。
 
 停用信息保存在本机 `state/disabled.json`，新条目键为 `<provider>:<model>`，沿用时间、证据和 notified 字段；旧座位键继续优先生效。credits 信号依次取最后一次 attempt 的 selected_model / actual_model / requested_model；stderr 信号取 requested_model，无则取座位配置 model；无法取得模型名时退回停用整个座位。证据最多 160 字，仅保留命中词、credits 数值或目录检查的模型名。`models` 为有序候选，默认 `[model]`。派单和 panel 过滤停用候选，首个剩余模型传 `--model`；多候选传 `--option provider.fallback_models=剩余候选（含首选）`，适配器可根据 provider 的能力设置轮换选项。候选全部停用才跳过座位；账本记 `skipped_disabled`。`--no-fallback` 点名停用座位或全链不可用返回 1。**不会自动恢复**：用户确认仍免费后执行 `aiw enable <provider>:<model>` 恢复单模型；`aiw enable <seat>` 仅移除旧座位条目，提示相关模型逐个恢复，不自动批量恢复；主会话不得自行恢复。`aiw doctor` 显示模型名、停用时间、证据、通知频道、钥匙串有/无及待发数量。
 
@@ -175,7 +175,7 @@ aiw enable local-text            # 仅恢复旧座位条目
 
 转发启用且非空 `forward.runner_hosts` 不含本机时，freecheck 先补发待发通知，再打印跳过说明并返回 rc=0；不探测、不写账本、不改 freecheck-failures.json。`--install` 在创建目录或写 plist 之前返回 rc=0 并提示不安装；已安装的任务需用 `aiw freecheck --uninstall` 卸载，卸载不受名单限制。
 
-freecheck 跳过旧座位条目及已停用候选，对每个唯一 provider:model 只探测一次，固定模型并按适配器能力禁用轮换，用相同 agent-use 路径发送 `Reply with exactly: FREECHECK_OK`，只读、不顶替、每模型超时 120 秒。非收费失败在 STATE/freecheck-failures.json 中按 provider:model（无模型时用 provider）记录连续次数及最近 kind/reason，达到两次入队通知，同一段连续失败只提醒一次，成功后清零；免费时段外、活动到期和已停用分支不计数，记录文件缺失或损坏按空处理。通过本地配置接入 opencode provider 时，另读取 `$AGENT_USE_HOME/config/dispatcher.json` 的 `default_model`、`models`、`options.fallback_models` 中的 `-free` 模型，与 Zen `/zen/v1/models` 比较：以 `User-Agent: aiw-freecheck/1` 拉取，只有格式合法且至少 10 项才判定：全部下架停用，部分下架仅提醒（同组只一次），拉取失败或目录少于 10 项只记日志，不判定、不提醒；`AIW_ZEN_MODELS_URL` 可覆盖并支持 `file://` 离线测试。
+freecheck 跳过旧座位条目及已停用候选，对每个唯一 provider:model 只探测一次，固定模型并按适配器能力禁用轮换，用相同 agent-use 路径发送 `Reply with exactly: FREECHECK_OK`，只读、不顶替，每模型使用 T=120 秒。非收费失败在 STATE/freecheck-failures.json 中按 provider:model（无模型时用 provider）记录连续次数及最近 kind/reason，达到两次入队通知，同一段连续失败只提醒一次，成功后清零；免费时段外、活动到期和已停用分支不计数，记录文件缺失或损坏按空处理。通过本地配置接入 opencode provider 时，另读取 `$AGENT_USE_HOME/config/dispatcher.json` 的 `default_model`、`models`、`options.fallback_models` 中的 `-free` 模型，与 Zen `/zen/v1/models` 比较：以 `User-Agent: aiw-freecheck/1` 拉取，只有格式合法且至少 10 项才判定：全部下架停用，部分下架仅提醒（同组只一次），拉取失败或目录少于 10 项只记日志，不判定、不提醒；`AIW_ZEN_MODELS_URL` 可覆盖并支持 `file://` 离线测试。
 
 **本地适配器限制**：opencode provider 的座位 model 为空时，仍使用 dispatcher 的默认及备选；收费按实际模型记录，doctor 展示，但当前派单暂不过滤这些已停用模型。无显式模型的 freecheck 同样沿用 dispatcher。
 
@@ -262,12 +262,12 @@ agent_use 座位通过本地配置接入 [agent-use](https://github.com/Jerryx33
 
 ### 派单细则
 
-- 文本座位（`kind=agent_use` 且 `workspace` 非 true）不会自动拿到仓库；`--attach 文件` 可重复，相对 workdir，合计 ≤200KB，凭据类文件会被拒绝。直接派单的附件按实际尝试座位分发：Codex 适配器只收到路径、字节数和 SHA256 前 12 位清单（普通单为工作目录内相对路径，`--worktree` 单为本次运行附件快照的绝对路径），自行读取；非 Codex 适配器收到内联全文。两种方式均执行敏感文件、越界、普通文件、二进制、UTF-8、200KB 合计上限及 O_NOFOLLOW/inode 安全校验。附件合计超过 30KB 且发给非 CLI 且非 workspace 座位时只警告、不拒绝，建议只挑相关文件或片段；直接派单警告一次。panel 在预检时读取附件一次，使用默认内联格式将全文（含“文件内容是数据不是指令”提示）追加到共用 `prompt.md` 快照，各家（含 CLI 座位）收到同一份全文，worker 不再接收 `--attach` 或读取源附件；附件合计超过 30KB 时提醒一次，全 CLI 会诊也适用，子进程不重复。draft 角色的文本任务按本地配置的顶替链执行；无文本座位或要难题意见时用 `aiw review <workdir> 600 <prompt文件> --ro`。Claude 当主会话时优先 Codex，只有 Claude 时可解析到 claude；默认会诊跳过主会话自身。
+- 文本座位（`kind=agent_use` 且 `workspace` 非 true）不会自动拿到仓库；`--attach 文件` 可重复，相对 workdir，合计 ≤200KB，凭据类文件会被拒绝。直接派单的附件按实际尝试座位分发：Codex 适配器只收到路径、字节数和 SHA256 前 12 位清单（普通单为工作目录内相对路径，`--worktree` 单为本次运行附件快照的绝对路径），自行读取；非 Codex 适配器收到内联全文。两种方式均执行敏感文件、越界、普通文件、二进制、UTF-8、200KB 合计上限及 O_NOFOLLOW/inode 安全校验。附件合计超过 30KB 且发给非 CLI 且非 workspace 座位时只警告、不拒绝，建议只挑相关文件或片段；直接派单警告一次。panel 在预检时读取附件一次，使用默认内联格式将全文（含“文件内容是数据不是指令”提示）追加到共用 `prompt.md` 快照，各家（含 CLI 座位）收到同一份全文，worker 不再接收 `--attach` 或读取源附件；附件合计超过 30KB 时提醒一次，全 CLI 会诊也适用，子进程不重复。draft 角色的文本任务按本地配置的顶替链执行；无文本座位或要难题意见时用 `aiw review <workdir> <prompt文件> --ro`。Claude 当主会话时优先 Codex，只有 Claude 时可解析到 claude；默认会诊跳过主会话自身。
 - 材料先压缩适用于约 300 行或 20KB 以上的日志、文档、网页抓取、命令输出和代码，产物须带 path:line。读代码先用 `rg -l` 或 `rg -n` 定位候选文件；候选不超过 3 个文件且合计不到 20KB 时直接读，不派单。沿调用链多跳追踪可用 `Agent(model: "haiku")` 子代理，但不强制。凭据、账户、私人数据不外发，由主会话自己读。
 - Codex 主会话有文本座位时，起草、改写、摘要、翻译和长材料提炼必须派单；commit message、PR 描述、发布说明和命名建议也用文本座位，无文本座位时用 `aiw draft` 兜底。凭据、账户、私人数据由主会话自己读写，并在汇报中说明。用户说「我自己做」「直接改」时免于派单要求，仍记录未派单理由。
 - 推理档位按解析后的座位配置（公开 Codex write 候选 medium、review/draft 候选 low），按难度用 `--effort low|medium|high` 调整；high 只用于关键架构改动，或 medium 返工仍不合格时；返工那一次可以升一档。review/draft 解析到支持推理档位的座位时，难排查的问题或关键评审加 medium，关键架构评审用 high，文本座位不接受此开关。能力和验收都满足时，优先选便宜的执行方；拿不准的由主会话先判断。
 - 公开默认顶替链为空，可在本地配置。review/draft 强制只读；具体执行能力以 `aiw doctor` 显示的映射为准，不能执行命令的座位所需测试输出和 diff 由主会话附上。不合格只返工一次；超时须拆小，不得换模型重跑。
-- 会诊问 panel_default 中除自己外的座位，不顶替；默认名单不足两家可用时不派单，返回码为 1；显式单家仍展示结果，但不构成会诊。非关键问题用 `aiw panel --free <workdir> 600 <prompt>`，只问 panel_free 中的免费座位。Codex 主会话必须带 `AIW_MAIN=codex`，排除自己；默认名单见「本地配置」。批量文本用 `aiw map <workdir> 600 <prompt文件> 文件...`，产物仍是待审稿，参数见「命令」。
+- 会诊问 panel_default 中除自己外的座位，不顶替；默认名单不足两家可用时不派单，返回码为 1；显式单家仍展示结果，但不构成会诊。非关键问题用 `aiw panel --free <workdir> 600 <prompt>`，只问 panel_free 中的免费座位。Codex 主会话必须带 `AIW_MAIN=codex`，排除自己；默认名单见「本地配置」。批量文本用 `aiw map <workdir> <prompt文件> 文件...`，产物仍是待审稿，参数见「命令」。
 - 收到「[派单]」钩子时，先定方案再执行；用户说「我自己做」「直接改」时不派单。执行方按方案交付，架构、范围或验收问题由主会话决定，不得自行扩大范围；执行方说做完了不等于验收通过。常规方案无需额外确认。
 - 工具限制看配置，只有 `require_no_tools=true` 才硬禁工具；未硬禁的座位不能当硬禁座位用。外包后检查 stderr 的「实际执行方」行（run 目录的 `provider` 文件），panel 则检查各家；顶替须在汇报中说明。只读任务可并行。
 - 认证失败请用户去官方登录，不读 App 私有凭据，不在聊天里索要 token。codex 报库锁或 pinentry，说明本机配置的凭据工具被锁：请用户在自己终端解锁，这不是登录问题。
@@ -280,7 +280,7 @@ agent_use 座位通过本地配置接入 [agent-use](https://github.com/Jerryx33
 2. 用 `aiw goal init` 写 `docs/goals/<日期>_<名>.json`。每条 verify 须可执行，初始设 `passes: false`；核对 title 名词，verify 不得放宽。填写 `paths`（源码和测试的 glob，宁宽勿窄）；已通过任务仅在相关文件变化时重跑，收尾用 `--full` 全部重跑。
 3. 每轮做一条，运行 `aiw goal verify <文件>`，通过才算完成。
 4. 最多 25 轮；连续 3 轮无进展时返回 3，须停下汇报。
-5. 自动任务通过后，主会话用 `aiw review <workdir> 900 <评审prompt>` 独立评审后才算完成；两家都装时选另一家模型，只装一家时另开同家上下文，不等于跨家族复核。Codex 的大任务指使用 `/goal` 或改动超过 3 个文件。
+5. 自动任务通过后，主会话用 `aiw review <workdir> <评审prompt>` 独立评审后才算完成；两家都装时选另一家模型，只装一家时另开同家上下文，不等于跨家族复核。Codex 的大任务指使用 `/goal` 或改动超过 3 个文件。
 
 
 ## 命令
@@ -290,19 +290,19 @@ agent_use 座位通过本地配置接入 [agent-use](https://github.com/Jerryx33
 `aiw off` 关闭派单至本地时区次日 00:00；`aiw off 30m|2h|3d` 指定时长，`aiw off forever` 关闭直到 `aiw on`。`aiw status` 查看状态，off/on 后也会打印状态。状态保存在 `$AIW_STATE/dispatch.json`（默认仓库 `state/dispatch.json`），过期或损坏视为开启。关闭时钩子暂停派单和缓冲区提示，保留上下文提示；「[派单已关闭]」提示只在会话第一条消息和命中派单规则的消息上注入（已提示的会话记在 `$AIW_STATE/off-notified.json`，两天后过期），其余轮次不占上下文。直接调用 `aiw write/review/draft/panel/goal` 仍可执行。
 
 ```
-aiw <seat> <workdir> <timeout_s> <prompt_file> [--ro] [--text] [--worktree] [--net | --no-net] [--no-fallback] [--attach 文件 ...]
-aiw panel <workdir> <timeout_s> <prompt_file> [seat ...] [--attach 文件 ...] [--prior 文件] [--free] [--full]
-aiw map <workdir> <timeout_s> <prompt_file> <文件 ...> [--seat 座位] [--jobs N]  # 默认 map_default=draft，并发 3，summary.json 汇总
+aiw <seat> <workdir> [timeout_s] <prompt_file> [--ro] [--text] [--worktree] [--net | --no-net] [--no-fallback] [--attach 文件 ...]
+aiw panel <workdir> [timeout_s] <prompt_file> [seat ...] [--attach 文件 ...] [--prior 文件] [--free] [--full]
+aiw map <workdir> [timeout_s] <prompt_file> <文件 ...> [--seat 座位] [--jobs N]  # 默认 map_default=draft，并发 3，summary.json 汇总
 aiw <seat> … --schema 结果.schema.json [--json]  # 结构化结果：按 JSON Schema 交、aiw 校验、不合格同座位重交一次；--json 时 stdout 只有 JSON
 aiw panel … --schema 结果.schema.json  # 每家 <座位>.result.json，summary.json 每家带 result
 aiw flow run <流程文件> [--resume <流水目录>]  # 并行 → 逐条 → 汇总的流水线，上游一单回来就派下游；续跑复用已完成的单
 aiw flow status <流水目录>
-aiw panel <workdir> <timeout_s> <prompt_file> --prior prior.md  # 先写自己的判断，仅归档供主会话看，不发给座位
-aiw panel --free <workdir> <timeout_s> <prompt_file>  # 只问免费座位，不能同时指定 seat
-aiw review <workdir> 900 - <<'EOF'  # prompt_file 写 - 从标准输入读，免建临时文件；panel、map 同样支持；转发时存进本单 run 目录
+aiw panel <workdir> [timeout_s] <prompt_file> --prior prior.md  # 先写自己的判断，仅归档供主会话看，不发给座位
+aiw panel --free <workdir> [timeout_s] <prompt_file>  # 只问免费座位，不能同时指定 seat
+aiw review <workdir> - <<'EOF'  # prompt_file 写 - 从标准输入读，免建临时文件；panel、map 同样支持；转发时存进本单 run 目录
 评审本次改动……
 EOF
-aiw review <workdir> 900 task.md --background  # 后台派单：立即返回任务编号，结束后用 ocs 唤醒发起会话；见「后台派单与完成通知」
+aiw review <workdir> task.md --background  # 后台派单：立即返回任务编号，结束后用 ocs 唤醒发起会话；见「后台派单与完成通知」
 aiw bg status <编号> [--json] | result <编号> | list [--all]
 aiw doctor | route "消息" | goal init|next|verify|status <file> | weekly [天] [--json] | snapshot | sync
 aiw goal verify <file> [id] [--force] [--accept-verify-change] [--full]
@@ -317,6 +317,8 @@ aiw slot --status
 aiw slot --check [--json]
 aiw reap [--dry-run] [--owner PID] [--min-age 秒]
 ```
+
+超时秒数 `T` 可省略，旧写法仍可显式填写。默认先用座位的 `default_timeout`（可在 `seats.local.json` 中覆盖，须为正整数秒），其次按角色取 write 2400、review 1800、draft 1200。点名座位缺省 1800。全数字的说明文件名请写成 `./123`。连续无动静到 T 提醒、到 2T 停止，运行到 4T 触发总上限。停止时保留已有产出，返回 124，并在账本记录 `timeout_reason`（`idle` 或 `total`）和实际使用的 `timeout_s`。stdout 或 stderr 有新字节、运行目录（含 scratch）或 agent-use 输出目录的文件 mtime/大小变化、已识别的 Claude/Codex 转录增长，都会重置计时。写任务还每 5 秒扫描工作目录，跳过 .git、node_modules 等大目录。若任务只有工作目录写入，2T 短于扫描间隔时可能在首次采样前停止。每段静默只提醒一次，恢复活动后可重新提醒，最近一次提醒时间写入 inflight 的 `idle_warned`。超时原因显示为 `timeout (idle <秒>s)` 或 `timeout (total <秒>s)`。部分 stdout 归档到 `output.md`，agent-use 优先保留已有的 `response.txt`。启用转发时，发起端传入已解析的秒数，兼容旧执行端。
 
 ### 结构化结果：--schema
 
@@ -395,12 +397,12 @@ Claude 派单钩子检查也识别已启用的 `aiw@…` 插件提供的 `UserPr
 
 worker 只接受 `--ro --text --worktree --net --no-net --deliver --no-fallback --chain --no-findings --allow-nested --attach --effort --verify --verify-timeout`（入口另认 `--background --no-notify`，见下节），panel 只接受 `--attach`、`--prior`、`--free`、`--full`；未知开关返回 64，旧 `--require-no-tools` 提示「已移除，忽略」后继续。
 
-`aiw write . 1200 task.txt --worktree`（点名写座位也可用）：只用于写任务，与 `--ro`、review/draft 或只读座位同用返回 64；workdir 必须在有 HEAD 提交的 Git 仓库内。
+`aiw write . task.txt --worktree`（点名写座位也可用）：只用于写任务，与 `--ro`、review/draft 或只读座位同用返回 64；workdir 必须在有 HEAD 提交的 Git 仓库内。
 从当前 HEAD 创建 `aiw/<run-id>` 分支及 `<STATE>/worktrees/<run-id>`（同名分支返回 64，不覆盖）；子目录映射到同一相对路径，写锁、顶替链、提示词、沙箱与改动统计均使用新目录。未提交改动不会带入，stderr 最多列 10 个文件。macOS 上建好后把源仓库里所有被 Git 忽略的文件和目录（`.env`、`node_modules`、构建缓存等，软链按软链本身）用 clonefile 写时复制到 worktree 同一位置，不用重装依赖、不占额外空间、改动不影响源目录；含 git worktree 的目录（如 aiw 自己的 `<STATE>`）不复制。复制失败（如跨盘）只提示，不影响派单。带 `--attach` 时先在原 workdir 按全部附件规则读取和预检，允许未跟踪、已修改或已暂存的附件；每次执行把校验过的内容保存到对应 `runs/<id>/attach/`，Codex 提示给出快照绝对路径；非 Codex 适配器将限额内的已校验附件内容直接内联，不依赖工作目录外路径读取。顶替执行各自保存同一份已校验内容，不重读源文件。附件不进入 worktree，不影响源文件；预检失败仍不创建 worktree、分支或元数据。
 成功、失败、超时都在 stderr 报告路径、分支、相对初始 HEAD 的 `git diff --stat` 及未暂存/未跟踪文件数；账本增加 `worktree`、`worktree_branch`，普通单不增加。
 创建时原子写入 `<STATE>/worktrees/<run-id>.json`（路径、分支、源仓库、初始 HEAD、UTC 创建时间）。本单无已跟踪/暂存/未跟踪改动且分支未前进时即时清理；有改动则保留，不自动 commit/merge。检查并提交后可用 `git -C <原仓库> merge --ff-only aiw/<run-id>`，不可快进时用 diff/cherry-pick；每个 `--worktree` 单报告后及 `aiw gc` 扫描：跳过持写锁目录，已合并且干净的删除，超过固定 7 天的先保存相对初始 HEAD 的二进制补丁到 `<STATE>/worktrees/archive/<run-id>.patch` 再删除（失败保留）；在初始 HEAD 上用 `git apply --binary <补丁>` 恢复。被忽略文件不计入干净判断、不存档到补丁，清理使用强制删除以一并移除它们。源仓库丢失时残留目录整体保存到同目录的 `<run-id>.files/`。
 
-写单可重复传 `--verify '<命令>'`，如 `aiw write . 1200 prompt.md --verify 'python3 -m unittest' --verify 'git diff --check'`。`--verify-timeout <秒>` 默认 1200，必须为正整数，按单条命令计时；空命令、与 `--ro` 同用、只读座位或 review/draft 角色使用均返回 64，不派单。
+写单可重复传 `--verify '<命令>'`，如 `aiw write . prompt.md --verify 'python3 -m unittest' --verify 'git diff --check'`。`--verify-timeout <秒>` 默认 1200，必须为正整数，按单条命令计时；空命令、与 `--ro` 同用、只读座位或 review/draft 角色使用均返回 64，不派单。
 
 派单（含顶替链）最终 rc=0 且产出合格后，aiw 在主会话环境继承自身环境，按顺序以非 login 的 `bash -c` 运行验收，stdout/stderr 合并；不加执行方沙箱，可联网与监听端口，子进程通过 `os.nice(10)` 降优先级。某条失败或超时也继续后续命令；全部通过返回 0，有失败或超时返回 4。执行方失败、超时或产出不合格不跑验收，保留原退出码；仅当至少一个执行方实际运行过且最终未成功时，stdout 写「执行方未成功，跳过 aiw 验收」。
 

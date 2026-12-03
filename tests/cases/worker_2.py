@@ -60,23 +60,7 @@ def popen(argv, **kw):
     is_watchdog = argv[:2] == [sys.executable, '-c'] and argv[2] == w.WATCHDOG_CODE
     if is_watchdog and os.environ['WATCHDOG_MODE'] == 'failed':
         raise OSError('simulated watchdog spawn failure')
-    is_executor = argv[0] == os.environ['CODEX_BIN']
     p = original_popen(argv, **kw)
-    if is_executor and os.environ['WATCHDOG_MODE'] == 'timeout':
-        original_communicate = p.communicate
-        first_wait = True
-        def communicate(*args, **kwargs):
-            nonlocal first_wait
-            if first_wait:
-                first_wait = False
-                deadline = time.monotonic() + 30
-                while not Path(os.environ['TIMEOUT_TRIGGER']).exists():
-                    if time.monotonic() >= deadline:
-                        raise AssertionError('超时握手未到达')
-                    time.sleep(.02)
-                kwargs['timeout'] = .01
-            return original_communicate(*args, **kwargs)
-        p.communicate = communicate
     if is_watchdog:
         assert w.DEFERRED_DEPTH > 0, '看门狗启动未延迟信号'
         assert not os.get_inheritable(kw['stdin']), '管道读端可被继承'
@@ -105,11 +89,10 @@ finally:
             cmd, env, _ = worker_call(
                 case, CODEX_BIN=str(cli), AIW_STATE=str(case / 'state'),
                 WATCHDOG_MODE=mode,
-                TIMEOUT_TRIGGER=str(case / 'timeout-trigger'),
                 EXECUTOR_PID=str(executor_pid), WATCHDOG_PID=str(watchdog_pid),
                 EXECUTOR_RELEASE=str(release), WATCHDOG_REAPED=str(reaped))
             cmd[2] = 'codex'
-            cmd[4] = '120'
+            cmd[4] = '1' if mode == 'timeout' else '120'
             cmd += ['--no-fallback', '--no-findings']
             with (case / 'log').open('w+') as log:
                 proc = subprocess.Popen(
@@ -125,8 +108,6 @@ finally:
                         proc.kill()
                         wait_until(lambda: exited(int(executor_pid.read_text())),
                                    'aiw SIGKILL 后执行方仍存活', timeout=30)
-                    elif mode == 'timeout':
-                        (case / 'timeout-trigger').touch()
                     elif mode == 'interrupted':
                         proc.send_signal(signal.SIGTERM)
                     elif mode in ('normal', 'failed'):

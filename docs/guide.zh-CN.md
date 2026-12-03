@@ -4,7 +4,9 @@
 
 ## 角色与单家安装
 
-使用 `aiw write|review|draft <workdir> <timeout> <prompt>`；角色解析到哪个座位见 `aiw doctor`。
+使用 `aiw write|review|draft <workdir> [timeout_s] <prompt>`；角色解析到哪个座位见 `aiw doctor`。
+
+超时秒数 `T` 可省略，旧写法仍可显式填写。默认先用座位的 `default_timeout`（可在 `seats.local.json` 中覆盖，须为正整数秒），其次按角色取 write 2400、review 1800、draft 1200。点名座位缺省 1800。连续无动静到 T 提醒、到 2T 停止，运行到 4T 触发总上限。停止时保留已有产出，返回 124，并在账本记录 `timeout_reason`（`idle` 或 `total`）和实际使用的 `timeout_s`。
 
 | 主会话身份 | write 候选顺序 | review 候选顺序 | draft 候选顺序 |
 |---|---|---|---|

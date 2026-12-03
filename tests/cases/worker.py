@@ -89,7 +89,7 @@ def run_dir_persist():
         r, path = run(mode="partial_timeout", timeout="1")
         check(r.returncode == 124 and r.stdout == "", repr(r))
         check((path / "output.md").read_text() == "before timeout\n", "超时部分输出丢失")
-        check((path / "stderr.txt").read_text() == "timeout stderr\n", "超时 stderr 丢失")
+        check((path / "stderr.txt").read_text() == "timeout stderr\ntimeout (idle 2s)\n", "超时 stderr 丢失")
         check(r.stderr.splitlines()[-1] == f"[ai-worker] 排查：{path}", r.stderr)
         r, path = run("qoder")
         check(r.returncode == 0 and r.stdout == "qoder ok\n", repr(r))
@@ -1796,9 +1796,10 @@ signal.signal(signal.SIGTERM, stop)
 time.sleep(300)
 '''
         (home / 'scripts/run_agent.py').write_text(script)
-        env = dict(os.environ, AGENT_USE_HOME=str(home), FAKE_PID=str(pidfile), AIW_PANEL_GRACE='0')
+        # 刻意把会诊兜底压到 7 秒，早于 worker 自己的 2T 静默上限。
+        env = dict(os.environ, AGENT_USE_HOME=str(home), FAKE_PID=str(pidfile), AIW_PANEL_GRACE='-14')
         try:
-            r = sh([sys.executable, str(REPO / 'panel.py'), str(t), '1', '测试', 'qoder'], env=env)
+            r = sh([sys.executable, str(REPO / 'panel.py'), str(t), '4', '测试', 'qoder'], env=env)
             check(r.returncode == 1 and '会诊外层超时' in r.stdout, f'未触发外层超时: {r.stdout}{r.stderr}')
             pid = int(pidfile.read_text())
             for _ in range(50):

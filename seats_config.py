@@ -250,8 +250,9 @@ def validate(merged) -> list[str]:
             error(f'{path}.force_mode', 'rw、ro 或 text')
         if seat.get('workspace') is True and seat.get('require_no_tools') is True:
             errors.append(f'{path}.workspace 与 require_no_tools 不能同时为 true')
-        if 'max_concurrency' in seat:
-            concurrency(seat['max_concurrency'], f'{path}.max_concurrency')
+        for key in ('max_concurrency', 'default_timeout'):
+            if key in seat:
+                concurrency(seat[key], f'{path}.{key}')
         if 'base' in seat:
             errors.append(f'{path}.base 必须是 seats.json 里已有的座位名，且只用于本地新加的座位')
         if seat.get('account') is not None:
