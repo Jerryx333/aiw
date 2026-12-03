@@ -44,20 +44,33 @@ def live_worker_status():
             "if os.environ['DIAGNOSTIC']:\n"
             "    import sys\n"
             "    print(os.environ['DIAGNOSTIC'] + ' fake-secret', file=sys.stderr, flush=True)\n"
+            "while not Path(os.environ['RESUME']).exists(): time.sleep(.025)\n"
+            "for _ in range(3):\n"
+            "    print('normal progress 401 records', flush=True)\n"
+            "    time.sleep(.05)\n"
             "while not release.exists():\n"
             "    time.sleep(0.025)\n"
             "print('finished')\n")
         worker.chmod(0o700)
         for index, (diagnostic, state, kind) in enumerate([
+            ('Failed to authenticate', 'blocked', 'auth'),
+            ('API Error: 401', 'blocked', 'auth'),
+            ('Invalid API key', 'blocked', 'auth'),
+            ('Please run /login', 'blocked', 'auth'),
+            ('ERROR: OAuth session expired and could not be refreshed', 'blocked', 'auth'),
+            ('401 Unauthorized', 'blocked', 'auth'),
+            ('normal progress 401 records', 'working', None),
+            ('Permission denied', 'blocked', 'permission'),
             ('Not logged in · Please run /login', 'blocked', 'auth'),
             ('Claude requested permissions to use Bash but you haven’t granted it yet', 'blocked', 'permission'),
             ('/bin/sh: operation not permitted', 'blocked', 'permission'),
             ('', 'quiet', None),
         ]):
             release = root / f"release-{index}"
+            resume = root / f"resume-{index}"
             data = root / f"state-{index}"
             env = dict(os.environ, CODEX_BIN=str(worker), AIW_STATE=str(data),
-                       DIAGNOSTIC=diagnostic, RELEASE=str(release), AIW_QUIET_SECONDS="0.1")
+                       DIAGNOSTIC=diagnostic, RELEASE=str(release), RESUME=str(resume), AIW_QUIET_SECONDS="1")
             argv = ['codex', str(root), '15', str(prompt), '--ro', '--no-fallback', '--no-findings']
             process = subprocess.Popen([sys.executable, str(REPO / 'ai_worker.py'), *argv], env=env,
                                        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -66,14 +79,24 @@ def live_worker_status():
                 wait_until(row.is_file, "missing inflight", timeout=10)
                 inflight = json.loads(row.read_text())
                 path = Path(inflight['run_dir']) / 'status.json'
-                wait_until(lambda: path.exists() and json.loads(path.read_text())['state'] == state,
+                wait_until(lambda: path.exists() and (status := json.loads(path.read_text()))['state'] == state
+                           and (status['lastOutputAt'] is not None) == bool(diagnostic),
                            f"missing {state} status", timeout=10)
                 status = json.loads(path.read_text())
                 check(status["kind"] == kind and "fake-secret" not in path.read_text(), str(status))
                 check((status["lastOutputAt"] is not None) == bool(diagnostic), str(status))
+                resume.touch()
+                if state != "working":
+                    wait_until(lambda: (current := json.loads(path.read_text()))["state"] == "working"
+                               and current["kind"] is None and current["lastOutputAt"] != status["lastOutputAt"],
+                               "收到普通输出后应恢复 working", timeout=5)
+                wait_until(lambda: json.loads(path.read_text())["state"] == "quiet",
+                           "恢复后无输出应进入 quiet", timeout=5)
                 release.touch()
                 output, error = process.communicate(timeout=10)
-                check(process.returncode == 0 and output == "finished\n", str((output, error)))
+                check(process.returncode == 0 and output == "normal progress 401 records\n" * 3 + "finished\n",
+                      str((output, error)))
+                check("[aiw-live-v1]" not in error, error)
                 check(json.loads(path.read_text())["state"] == "done", path.read_text())
             finally:
                 if process.poll() is None:

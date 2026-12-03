@@ -124,7 +124,13 @@ except ConfigError as error:
         raise SystemExit(1)
 
 LOCKED_PAT = re.compile(r"pinentry|provider auth command|vault is locked|agent not running|unlock required|^[\w./-]+: (?:vault (?:is )?)?locked\b", re.I | re.M)
-AUTH_PAT = re.compile(r"(authentication_required|not logged in|unauthorized|(?=[^\n]*\b401\b)[^\n]*(?:auth|unauthor|login|token)|login required|failed to authenticate|oauth session expired|请先登录|未登录|invalid.*token|token.*expired)", re.I)
+AUTH_PAT = re.compile(
+    r"authentication_required|not logged in|(?:401\s+)?unauthorized|"
+    r"api error:\s*401\b|invalid api key|please run /login\b|"
+    r"login required|failed to authenticate|oauth session expired|"
+    r"请先登录|未登录|invalid.*token|token.*expired|"
+    r"(?P<contextual_401>(?=[^\n]*\b401\b)[^\n]*(?:auth|unauthor|login|token))", re.I)
+ERROR_PREFIX = re.compile(r"^(?:ERROR|API Error):", re.I)
 CAPACITY_PAT = re.compile(r"at capacity|overloaded", re.I)
 QUOTA_PAT = re.compile(r"(quota|insufficient_quota|usage limit|额度|用量已达|(?=[^\n]*\bcredits?\b)[^\n]*(?:limit|exceeded|insufficient|余额|balance is too low))", re.I)
 RATE_PAT = re.compile(r"(rate.?limit|429|too many requests|限流|请稍后)", re.I)
@@ -780,7 +786,7 @@ def collect_live(p, argv, timeout, run_dir, chunks, activity, *, relay):
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(argv, timeout)
             interval = min(1, remaining)
-            if state == "working":
+            if state != "quiet":
                 interval = min(interval, max(0.01, quiet_after - (time.monotonic() - last)))
             for key, _ in selector.select(interval):
                 index = key.data
@@ -795,29 +801,31 @@ def collect_live(p, argv, timeout, run_dir, chunks, activity, *, relay):
                 # tool arguments and secrets in arbitrary formats.
                 tail = (tails[index] + data).decode("utf-8", "replace")
                 tails[index] = tail.rsplit("\n", 1)[-1][-512:].encode("utf-8")
-                lines = (line[:512] for line in tail.splitlines())
-                auth = any(re.match(
-                    r"^(?:ERROR:|error:|401\b|unauthorized\b|not logged in\b|login required\b|authentication_required\b|请先登录|未登录)",
-                    line.strip(), re.I) and AUTH_PAT.search(line) for line in lines)
                 prior = (state, kind)
-                if auth:
-                    state, kind = "blocked", "auth"
-                elif kind != "auth" and PERMISSION_PAT.search(tail):
-                    state, kind = "blocked", "permission"
-                elif state != "blocked":
-                    state = "working"
+                for line in tail.splitlines():
+                    line = line[:512].strip()
+                    if not line:
+                        continue
+                    is_error = ERROR_PREFIX.match(line)
+                    auth = AUTH_PAT.search(line) if is_error else AUTH_PAT.match(line)
+                    if auth and (is_error or not auth.group("contextual_401")):
+                        state, kind = "blocked", "auth"
+                    elif PERMISSION_PAT.search(line):
+                        state, kind = "blocked", "permission"
+                    else:
+                        state, kind = "working", None
                 if prior != (state, kind) or last - published >= 1:
                     publish_run_status(run_dir, state, kind, activity[0], relay=relay)
                     published = last
-            if state == "working" and time.monotonic() - last >= quiet_after:
-                state = "quiet"
+            if state != "quiet" and time.monotonic() - last >= quiet_after:
+                state, kind = "quiet", None
                 publish_run_status(run_dir, state, last_output=activity[0], relay=relay)
     while p.poll() is None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(argv, timeout)
-        if state == "working" and time.monotonic() - last >= quiet_after:
-            state = "quiet"
+        if state != "quiet" and time.monotonic() - last >= quiet_after:
+            state, kind = "quiet", None
             publish_run_status(run_dir, state, last_output=activity[0], relay=relay)
         time.sleep(min(0.1, remaining))
 
@@ -3381,8 +3389,17 @@ def read_stdin_prompt():
     return text
 
 
+def dispatch_command_digest(argv):
+    return hashlib.sha256(json.dumps(argv, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+# Only the detached worker needs this identity. Do not pass it on to executors.
+_BACKGROUND_COMMAND = os.environ.pop("AIW_BACKGROUND_COMMAND_DIGEST", "")
+
+
 def dispatch_identity(workdir, seat):
-    command = hashlib.sha256(json.dumps(sys.argv[1:], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    command = (_BACKGROUND_COMMAND if re.fullmatch(r"[a-f0-9]{64}", _BACKGROUND_COMMAND)
+               else dispatch_command_digest(sys.argv[1:]))
     return dict(command=command, pick_dir=workdir, seat=seat, launchedAt=int(time.time() * 1000))
 
 
