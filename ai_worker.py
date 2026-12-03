@@ -37,11 +37,13 @@ import datetime as dt
 from platform_lock import acquire_lock, release_lock
 import hashlib
 import json
+import locale
 import os
 from env_compat import agent_use_home, getenv, session_id, write_tui_session
 import re
 import shutil
 import shlex
+import selectors
 import signal
 import socket
 import stat
@@ -717,17 +719,130 @@ def interrupted(signum, frame):
     raise RunInterrupted(code)
 
 
-def run_group(argv, timeout: float, **kw) -> subprocess.CompletedProcess:
+PERMISSION_PAT = re.compile(
+    r"permission denied|operation not permitted|denied by sandbox|approval required|"
+    r"requested permissions to use .* haven.t granted", re.I)
+
+
+LIVE_STATUS_FRAME = re.compile(
+    rb"\[aiw-live-v1\] (?:(working|quiet) -|blocked (auth|permission)) (-|[0-9]{1,15})\n")
+
+
+def publish_run_status(run_dir, state, kind=None, last_output=None, *, relay=False):
+    detail = "正在接收执行方输出" if last_output is not None and state in ("working", "blocked") else ""
+    try:
+        save_json(run_dir / "status.json", dict(state=state, kind=kind, detail=detail,
+                                               updated=time.time(), lastOutputAt=last_output))
+    except OSError:
+        print("[ai-worker] 警告：无法写入执行状态", file=sys.stderr)
+    # The receiver already streams stderr through aiw-remote. Only send fixed
+    # states and timestamps, never executor output or paths.
+    if relay and state in ("working", "blocked", "quiet"):
+        stamp = "-" if last_output is None else str(int(last_output * 1000))
+        print(f"[aiw-live-v1] {state} {kind or '-'} {stamp}", file=sys.stderr, flush=True)
+
+
+def mirror_forward_stderr(stream, run_dir, activity):
+    at_line_start = True
+    while data := stream.readline(4096):
+        frame = LIVE_STATUS_FRAME.fullmatch(data) if at_line_start else None
+        at_line_start = data.endswith(b"\n")
+        if frame:
+            state, kind, stamp = frame.groups()
+            activity[0] = None if stamp == b"-" else int(stamp) / 1000
+            publish_run_status(run_dir, state.decode() if state else "blocked",
+                               kind.decode() if kind else None, activity[0])
+        elif hasattr(sys.stderr, "buffer"):
+            sys.stderr.buffer.write(data)
+            sys.stderr.buffer.flush()
+        else:
+            sys.stderr.write(data.decode("utf-8", "replace"))
+            sys.stderr.flush()
+
+
+def collect_live(p, argv, timeout, run_dir, chunks, activity, *, relay):
+    deadline = time.monotonic() + timeout
+    try:
+        quiet_after = float(os.environ.get("AIW_QUIET_SECONDS", "600"))
+        if not 0 < quiet_after < float("inf"):
+            quiet_after = 600
+    except ValueError:
+        quiet_after = 600
+    last = time.monotonic()
+    state, kind = "working", None
+    published = last - 1
+    tails = [b"", b""]
+    with selectors.PollSelector() as selector:
+        for index, stream in enumerate((p.stdout, p.stderr)):
+            selector.register(stream, selectors.EVENT_READ, index)
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            interval = min(1, remaining)
+            if state == "working":
+                interval = min(interval, max(0.01, quiet_after - (time.monotonic() - last)))
+            for key, _ in selector.select(interval):
+                index = key.data
+                data = os.read(key.fd, 65536)
+                if not data:
+                    selector.unregister(key.fileobj)
+                    continue
+                chunks[index].append(data)
+                last = time.monotonic()
+                activity[0] = time.time()
+                # Only publish fixed descriptions. CLI output can contain prompts,
+                # tool arguments and secrets in arbitrary formats.
+                tail = (tails[index] + data).decode("utf-8", "replace")
+                tails[index] = tail.rsplit("\n", 1)[-1][-512:].encode("utf-8")
+                lines = (line[:512] for line in tail.splitlines())
+                auth = any(re.match(
+                    r"^(?:ERROR:|error:|401\b|unauthorized\b|not logged in\b|login required\b|authentication_required\b|请先登录|未登录)",
+                    line.strip(), re.I) and AUTH_PAT.search(line) for line in lines)
+                prior = (state, kind)
+                if auth:
+                    state, kind = "blocked", "auth"
+                elif kind != "auth" and PERMISSION_PAT.search(tail):
+                    state, kind = "blocked", "permission"
+                elif state != "blocked":
+                    state = "working"
+                if prior != (state, kind) or last - published >= 1:
+                    publish_run_status(run_dir, state, kind, activity[0], relay=relay)
+                    published = last
+            if state == "working" and time.monotonic() - last >= quiet_after:
+                state = "quiet"
+                publish_run_status(run_dir, state, last_output=activity[0], relay=relay)
+    while p.poll() is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        if state == "working" and time.monotonic() - last >= quiet_after:
+            state = "quiet"
+            publish_run_status(run_dir, state, last_output=activity[0], relay=relay)
+        time.sleep(min(0.1, remaining))
+
+
+def captured_output(chunks, tail=b""):
+    return (b"".join(chunks) + (tail or b"")).decode(locale.getpreferredencoding(False)).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def run_group(argv, timeout: float, *, status_dir=None, **kw) -> subprocess.CompletedProcess:
     """子进程独立成组；登记完成才允许中断，清理期间不重入 communicate。"""
     global ACTIVE_PROCESS
     p = None
     watchdog = None
     writer = reader = None
     out = err = ""
+    chunks = [[], []]
+    activity = [None]
+    live = status_dir is not None and hasattr(selectors, "PollSelector")
+    relay = os.environ.get("AIW_NO_FORWARD") == "1" and "--chain" in sys.argv[1:]
+    if live:
+        publish_run_status(status_dir, "working", relay=relay)
     try:
         try:
             with deferred_signals():
-                p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **popen_kwargs(), **kw)
+                p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=not live, **popen_kwargs(), **kw)
                 ACTIVE_PROCESS = p
                 try:
                     # os.pipe descriptors are non-inheritable; only the read end
@@ -744,23 +859,38 @@ def run_group(argv, timeout: float, **kw) -> subprocess.CompletedProcess:
                     if reader is not None:
                         os.close(reader)
             with interruptible_signals():
-                out, err = p.communicate(timeout=timeout)
+                if live:
+                    collect_live(p, argv, timeout, status_dir, chunks, activity, relay=relay)
+                    out, err = captured_output(chunks[0]), captured_output(chunks[1])
+                    p.stdout.close()
+                    p.stderr.close()
+                else:
+                    out, err = p.communicate(timeout=timeout)
         except RunInterrupted as e:
             with deferred_signals():
                 if p is not None:
                     out, err = stop_group(p)
+                    if live:
+                        out = captured_output(chunks[0], out if isinstance(out, bytes) else b"")
+                        err = captured_output(chunks[1], err if isinstance(err, bytes) else b"")
                 e.result.update(out=out, err=err)
             raise
         except subprocess.TimeoutExpired:
             try:
                 with deferred_signals():
                     out, err = stop_group(p)
+                    if live:
+                        out = captured_output(chunks[0], out if isinstance(out, bytes) else b"")
+                        err = captured_output(chunks[1], err if isinstance(err, bytes) else b"")
             except RunInterrupted as e:
                 e.result.update(out=out, err=err)
                 raise
             raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err)
         return subprocess.CompletedProcess(argv, p.returncode, out, err)
     finally:
+        if live:
+            publish_run_status(status_dir, "done" if sys.exc_info()[0] is None and p and p.returncode == 0 else "error",
+                               last_output=activity[0])
         try:
             # A successful cleanup must not replace an exception already unwinding.
             with deferred_signals(deliver=sys.exc_info()[0] is None):
@@ -2244,7 +2374,7 @@ def run_agent_use_files(cfg, script, task, out_dir, run_dir, workdir, timeout, r
     outer_timeout = False
     try:
         # 给 agent-use 自己的超时控制留余量（它会清理供应商进程组），外层只兜底
-        p = run_group(argv, timeout + 30, cwd=workdir, stdin=subprocess.DEVNULL,
+        p = run_group(argv, timeout + 30, status_dir=run_dir, cwd=workdir, stdin=subprocess.DEVNULL,
                       env=child_env(run_dir / 'scratch' if run_dir else None))
     except RunInterrupted as e:
         e.result.update(run_dir=str(run_dir) if run_dir is not None else None)
@@ -2749,7 +2879,7 @@ def _run_seat(seat: str, prompt: str, workdir: str, timeout: int, ro: bool, effo
     t0 = time.time()
     timed_out = False
     try:
-        p = run_group(argv, timeout, cwd=workdir, stdin=subprocess.DEVNULL, env=env)
+        p = run_group(argv, timeout, status_dir=run_dir, cwd=workdir, stdin=subprocess.DEVNULL, env=env)
         rc, out, err = p.returncode, p.stdout, p.stderr
     except RunInterrupted as e:
         e.result.update(run_dir=str(run_dir) if run_dir is not None else None)
@@ -3251,6 +3381,11 @@ def read_stdin_prompt():
     return text
 
 
+def dispatch_identity(workdir, seat):
+    command = hashlib.sha256(json.dumps(sys.argv[1:], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    return dict(command=command, pick_dir=workdir, seat=seat, launchedAt=int(time.time() * 1000))
+
+
 def forward_dispatch(command, seat, workdir, timeout_s, prompt_file, flags, attach, values, attempt,
                      inflight=None, *, chain, before_execute=None, prompt=None):
     agent_description = None
@@ -3327,6 +3462,12 @@ def forward_dispatch(command, seat, workdir, timeout_s, prompt_file, flags, atta
     prompt_id = hashlib.sha1((prompt + render_attachments(files)).encode()).hexdigest()[:10]
     run_dir = new_run_dir(re.sub(r'[^\w.-]', '_', seat))
     run_dir.mkdir(parents=True, exist_ok=True)
+    identity = dispatch_identity(workdir, seat)
+    try:
+        save_json(run_dir / 'dispatch.json', identity)
+    except OSError:
+        print("[ai-worker] 警告：无法写入派单标识", file=sys.stderr)
+    publish_run_status(run_dir, "working")
     scratch = run_dir.resolve() / 'scratch'
     scratch.mkdir(mode=0o700)
     if via != 'direct':
@@ -3390,7 +3531,7 @@ def forward_dispatch(command, seat, workdir, timeout_s, prompt_file, flags, atta
                 **({'effort': values['effort']} if values.get('effort') else {}),
                 'pid': os.getpid(), 'host': socket.gethostname(),
                 'session': session_id(), 'claude_pid': os.environ.get('CLAUDE_PID') or None,
-                'seat': seat, 'actual': seat, 'model': 'default',
+                **identity, 'executor': 'forward', 'actual': seat, 'model': 'default',
                 'workdir': workdir, 'prompt': prompt_id, 'ro': ro,
                 'timeout': int(timeout_s), 'started': now(),
                 'panel': os.environ.get('AIW_PANEL_DIR') or None,
@@ -3400,22 +3541,29 @@ def forward_dispatch(command, seat, workdir, timeout_s, prompt_file, flags, atta
         print(f'[ai-worker] 警告：写 inflight 失败：{exc}', file=sys.stderr)
     started = time.monotonic()
     interruption = None
+    activity = [None]
     try:
         # prompt 已从标准输入读走；终端上 Ctrl-D 后转发命令仍可能等输入。
-        proc = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL if stdin_used else None)
+        proc = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL if stdin_used else None,
+                                stderr=subprocess.PIPE)
     except OSError as exc:
+        publish_run_status(run_dir, 'error')
         print(f'[ai-worker] 转发不可用（{exc}），改在本机执行', file=sys.stderr)
         return None
     try:
         with proc:
             try:
+                mirror_forward_stderr(proc.stderr, run_dir, activity)
                 rc = proc.wait()
             except RunInterrupted as exc:
                 proc.send_signal(signal.SIGINT if exc.code == 130 else signal.SIGTERM)
+                mirror_forward_stderr(proc.stderr, run_dir, activity)
                 proc.wait()
                 interruption, rc = exc, exc.code
     finally:
         cleanup_scratch(scratch)
+    if rc in (RECEIVER_SEAT_UNAVAILABLE, 69):
+        publish_run_status(run_dir, "error", last_output=activity[0])
     if rc == RECEIVER_SEAT_UNAVAILABLE:
         # 执行端在起任何进程前确认点名座位不存在、停用、未安装、熔断，或身份核对
         # 找不到同名等价座位；不能换个座位顶上。66 只表示"没执行"。
@@ -3484,6 +3632,7 @@ def forward_dispatch(command, seat, workdir, timeout_s, prompt_file, flags, atta
             'rc': rc, 'secs': round(time.monotonic() - started, 1), 'substituted': False, 'err_tail': '',
             **({'tokens': usage} if usage is not None else {}),
             **({'effort': values['effort']} if values.get('effort') else {})})
+    publish_run_status(run_dir, 'done' if rc == 0 else 'error', last_output=activity[0])
     save_json(run_dir / 'result.json', dict(rc=rc, kind=kind, capabilities=capabilities))
     if interruption is not None:
         raise interruption
@@ -3695,6 +3844,7 @@ def _dispatch(inflight: Path | None, attempt: dict, *, before_execute=None, stac
     except AttachError as e:
         print(f"[ai-worker] {e}", file=sys.stderr)
         return 64
+    original_workdir = workdir
     worktree_fields, task_run_dir = {}, None
     if "--worktree" in flags:
         try:
@@ -3799,6 +3949,13 @@ def _dispatch(inflight: Path | None, attempt: dict, *, before_execute=None, stac
                 effort_fields = {"effort": effort if effort is not None else SEATS["seats"][s].get("effort", "low")} if supports_effort(s) else {}
                 with deferred_signals():
                     success = False
+                    attempt_dir = task_run_dir if task_run_dir is not None and s == seat else new_run_dir(s)
+                    identity = dispatch_identity(original_workdir, seat)
+                    try:
+                        attempt_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+                        save_json(attempt_dir / "dispatch.json", identity)
+                    except OSError:
+                        print("[ai-worker] 警告：无法写入派单标识", file=sys.stderr)
                     try:
                         try:
                             write_tui_session(STATE)
@@ -3806,6 +3963,7 @@ def _dispatch(inflight: Path | None, attempt: dict, *, before_execute=None, stac
                                 inflight.parent.mkdir(parents=True, exist_ok=True)
                                 save_json(inflight, {
                                     **effort_fields,
+                                    **identity, "run_dir": str(attempt_dir),
                                     "pid": os.getpid(), "host": socket.gethostname(),
                                     "session": session_id(),
                                     "claude_pid": os.environ.get("CLAUDE_PID") or None,
@@ -3839,7 +3997,7 @@ def _dispatch(inflight: Path | None, attempt: dict, *, before_execute=None, stac
                                          changes.baseline_status, **({"text": True} if actual_text else {}),
                                          **({'deliver': values['deliver']} if values.get('deliver') else {}),
                                          **({'attachment_files': attachment_files} if task_run_dir is not None else {}),
-                                         **({"run_dir": task_run_dir if s == seat else new_run_dir(s)} if task_run_dir is not None else {}))
+                                         run_dir=attempt_dir)
                         except RunInterrupted as e:
                             interruption, r = e, e.result
                         parsed = None
@@ -3917,6 +4075,9 @@ def _dispatch(inflight: Path | None, attempt: dict, *, before_execute=None, stac
                                 evidence = {}
                             evidence['delivery'] = delivery
                             save_json(directory / 'changes.json', evidence)
+                            status = load_json(directory / 'status.json', {}, strict=False)
+                            publish_run_status(directory, 'done' if r['kind'] == 'ok' and r['rc'] == 0 else 'error',
+                                               last_output=status.get('lastOutputAt') if isinstance(status, dict) else None)
                             save_json(directory / 'result.json', {key: r[key] for key in ('rc', 'kind', 'capabilities', 'delivery')})
                             output = r['out'] + '\n\n[aiw delivery] ' + json.dumps(delivery, ensure_ascii=False) + '\n'
                             write_run_file(directory / 'output.md', output)
