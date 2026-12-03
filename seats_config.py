@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import socket
 import string
 from pathlib import Path
@@ -159,6 +160,16 @@ def validate(merged) -> list[str]:
         if type(value) is not int or value <= 0:
             error(path, '正整数')
 
+    if 'human_wait_patterns' in merged and strings(merged['human_wait_patterns'], 'human_wait_patterns'):
+        for index, pattern in enumerate(merged['human_wait_patterns']):
+            try:
+                re.compile(pattern)
+            except (re.error, OverflowError, RecursionError):
+                error(f'human_wait_patterns.{index}', '有效的正则表达式')
+            else:
+                if not pattern.strip():
+                    error(f'human_wait_patterns.{index}', '非空的正则表达式')
+
     def templates(value, path, allowed, *, nonempty=False):
         if not strings(value, path):
             return
@@ -250,7 +261,7 @@ def validate(merged) -> list[str]:
             error(f'{path}.force_mode', 'rw、ro 或 text')
         if seat.get('workspace') is True and seat.get('require_no_tools') is True:
             errors.append(f'{path}.workspace 与 require_no_tools 不能同时为 true')
-        for key in ('max_concurrency', 'default_timeout'):
+        for key in ('max_concurrency', 'default_timeout', 'human_wait_timeout'):
             if key in seat:
                 concurrency(seat[key], f'{path}.{key}')
         if 'base' in seat:

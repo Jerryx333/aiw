@@ -318,7 +318,9 @@ aiw slot --check [--json]
 aiw reap [--dry-run] [--owner PID] [--min-age 秒]
 ```
 
-超时秒数 `T` 可省略，旧写法仍可显式填写。默认先用座位的 `default_timeout`（可在 `seats.local.json` 中覆盖，须为正整数秒），其次按角色取 write 2400、review 1800、draft 1200。点名座位缺省 1800。全数字的说明文件名请写成 `./123`。连续无动静到 T 提醒、到 2T 停止，运行到 4T 触发总上限。停止时保留已有产出，返回 124，并在账本记录 `timeout_reason`（`idle` 或 `total`）和实际使用的 `timeout_s`。stdout 或 stderr 有新字节、运行目录（含 scratch）或 agent-use 输出目录的文件 mtime/大小变化、已识别的 Claude/Codex 转录增长，都会重置计时。写任务还每 5 秒扫描工作目录，跳过 .git、node_modules 等大目录。若任务只有工作目录写入，2T 短于扫描间隔时可能在首次采样前停止。每段静默只提醒一次，恢复活动后可重新提醒，最近一次提醒时间写入 inflight 的 `idle_warned`。超时原因显示为 `timeout (idle <秒>s)` 或 `timeout (total <秒>s)`。部分 stdout 归档到 `output.md`，agent-use 优先保留已有的 `response.txt`。启用转发时，发起端传入已解析的秒数，兼容旧执行端。
+超时秒数 `T` 可省略，旧写法仍可显式填写。默认先用座位的 `default_timeout`（可在 `seats.local.json` 中覆盖，须为正整数秒），其次按角色取 write 2400、review 1800、draft 1200。点名座位缺省 1800。全数字的说明文件名请写成 `./123`。连续无动静到 T 提醒、到 2T 停止，累计运行到 4T 触发总上限。停止时保留已有产出，返回 124，并在账本记录 `timeout_reason`（`idle`、`total` 或 `human`）和实际使用的 `timeout_s`。stdout 或 stderr 有新字节、运行目录（含 scratch）或 agent-use 输出目录的文件 mtime/大小变化、已识别的 Claude/Codex 转录增长，都会重置计时。写任务还定期扫描工作目录，跳过 .git、node_modules 等大目录。若任务只有工作目录写入，2T 短于扫描间隔时可能在首次采样前停止。每段静默只提醒一次，恢复活动后可重新提醒，最近一次提醒时间写入 inflight 的 `idle_warned`。超时原因显示为 `timeout (idle <秒>s)`、`timeout (total <秒>s)` 或 `timeout (human <秒>s)`。部分 stdout 归档到 `output.md`，agent-use 优先保留已有的 `response.txt`。启用转发时，发起端传入已解析的秒数，兼容旧执行端。
+
+aiw 会自动识别执行方进程组及子进程中的 `chrome-use session handoff`（包括 `npx chrome-use`）。等人期间暂停无动静和 4T 总时长计时，离开后从零计算无动静时间；每段等待提醒一次，配置了 Discord 则发送通知，macOS 也会尝试发系统通知。每段最多等 2700 秒，可用座位的正整数 `human_wait_timeout` 覆盖。超限保留产出，返回 124，`timeout_reason=human`。可在 `seats.local.json` 顶层用 `human_wait_patterns`（正则字符串列表）追加匹配规则。等人时，inflight显示 `waiting_human`（`since`、`detail`），离开后显示累计 `human_wait_total`；结果账本以 `human_wait_s` 记录累计秒数。进程检测与工作目录扫描同频，间隔为 max(0.5, min(5, T/2)) 秒。无法读取进程列表时跳过检测。aiw 向 agent-use 传入的 `--timeout` 为 4T 加上座位实际生效的 `human_wait_timeout`，给等人预留一段等待的时间。
 
 ### 结构化结果：--schema
 
