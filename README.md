@@ -168,7 +168,9 @@ If the rules feel too forceful, override them with personal rules, remove `@~/.c
 | `aiw sync` | Fast-forward aiw and installed agent-use/agent-use-adapters; rerun the installer to refresh rules/hooks |
 | `aiw gc` | Clean old archives (30 days by default); preview: `aiw gc 30 --dry-run` |
 
-The timeout in seconds (`T`) is optional. The seat’s positive-integer `default_timeout` takes precedence and can be overridden in `seats.local.json`. Without a seat override, write uses 2400, review 1800, draft 1200, and a named seat 1800. The worker warns after T seconds of inactivity, stops after 2T seconds of inactivity, and stops at 4T total even while active. A timeout exits with 124, preserves partial output, and records `timeout_reason` (`idle` or `total`) and the effective `timeout_s` in the ledger.
+The timeout in seconds (`T`) is optional. The seat’s positive-integer `default_timeout` takes precedence and can be overridden in `seats.local.json`. Without a seat override, write uses 2400, review 1800, draft 1200, and a named seat 1800. The worker warns after T seconds of inactivity, stops after 2T seconds of inactivity, and stops at 4T of counted runtime even while active. A timeout exits with 124, preserves partial output, and records `timeout_reason` (`idle`, `total`, or `human`) and the effective `timeout_s` in the ledger.
+
+aiw detects `chrome-use session handoff` (including `npx chrome-use`) in the worker’s process group and descendants. While waiting for a person, it pauses the inactivity and 4T runtime clocks and starts a fresh inactivity window afterward. Each wait triggers one notice, with Discord delivery when configured and a native notification on macOS. The limit is 2700 seconds per wait, configurable per seat with a positive integer `human_wait_timeout`. Exceeding it preserves partial output, exits with 124, and records `timeout_reason=human`. Add custom regular expressions through the top-level `human_wait_patterns` list in `seats.local.json`.
 
 </details>
 
