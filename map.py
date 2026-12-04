@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """逐文件派同一份文本任务（只读，保留正常顶替链）。
 
-    aiw map <workdir> <timeout_s> <prompt_file|-> <文件 ...> [--seat 座位] [--jobs N]
+    aiw map <workdir> [timeout_s] <prompt_file|-> <文件 ...> [--seat 座位] [--jobs N]
 
 prompt_file 写 - 时从标准输入读 prompt。默认座位由 map_default 配置、并发 3；1–50 个附件逐个校验，通过后才派单。
 结果在 state/maps/<时间>-<pid>/，summary.json 按输入顺序汇总。
@@ -26,7 +26,7 @@ from pathlib import Path
 
 from harness_ids import format_panel_id
 
-from ai_worker import AttachError, SEATS, read_stdin_prompt, build_attachments, dispatch, resolve_role, RoleError
+from ai_worker import AttachError, SEATS, read_stdin_prompt, build_attachments, dispatch, resolve_role, RoleError, batch_positionals, default_timeout
 from seats_config import ROLE_NAMES, ConfigError, forward_command
 
 HERE = Path(__file__).resolve().parent
@@ -34,8 +34,8 @@ STATE = Path(getenv("AIW_STATE", HERE / "state"))
 
 
 def outer_timeout(seat: str, timeout: int, grace: float) -> float:
-    # worker 对每家分别限时，agent-use 每家另有 30 秒余量；须覆盖整条顶替链。
-    return (1 + len(SEATS["fallback"].get(seat, []))) * (timeout + 30) + grace
+    # 覆盖每家的总上限及启动和清理时间。
+    return (1 + len(SEATS["fallback"].get(seat, []))) * (4 * timeout + 30) + grace
 
 
 class Workers:
@@ -68,16 +68,25 @@ class Workers:
                 p.wait()
 
 
-def ask(item: tuple[int, str], seat: str, workdir: str, timeout: str,
+def ask(item: tuple[int, str], seat: str, workdir: str, timeout: str | None,
         out: Path, grace: float, workers: Workers) -> dict:
     index, file = item
     stem = f"{index:02d}-{Path(file).name}"
     provider_file = out / f"{stem}.provider"
     env = dict(os.environ, AIW_MAP_DIR=str(out), AIW_PROVIDER_FILE=str(provider_file))
     env.pop("AIW_PANEL_DIR", None)  # 本批次账本的来源是 map
-    argv = [sys.executable, str(HERE / "ai_worker.py"), seat, workdir, timeout,
-            str(out / "prompt.md"), "--ro", "--text", "--attach", file]
-    limit = outer_timeout(seat, int(timeout), grace)
+    argv = [sys.executable, str(HERE / "ai_worker.py"), seat, workdir]
+    if timeout is not None:
+        argv.append(timeout)
+    argv += [str(out / "prompt.md"), "--ro", "--text", "--attach", file]
+    if seat in ROLE_NAMES:
+        # worker 解析转发链；map 的兜底须覆盖所有可能的角色座位和顶替。
+        from ai_worker import role_candidates
+        candidates = role_candidates(seat) or [seat]
+        limit = max(outer_timeout(name, int(timeout) if timeout else default_timeout(name, seat), grace)
+                    for name in candidates)
+    else:
+        limit = outer_timeout(seat, int(timeout), grace)
     with workers.lock:
         if workers.stop_code:
             return {"file": file, "rc": workers.stop_code, "provider": None, "chars": 0}
@@ -134,15 +143,17 @@ def main() -> int:
                 raise ValueError(f"未知开关：{arg}")
             else:
                 args.append(arg)
-        if not 4 <= len(args) <= 53:
+        if len(args) < 3:
             raise ValueError("需要 1–50 个文件\n" + __doc__)
-        workdir, timeout, prompt_file, *files = args
+        workdir, timeout, prompt_file, files = batch_positionals(args)
+        if not 1 <= len(files) <= 50:
+            raise ValueError("需要 1–50 个文件\n" + __doc__)
         if not jobs.isascii() or not jobs.isdigit() or not 1 <= int(jobs) <= 6:
             raise ValueError("--jobs 必须为 1–6 的整数")
         jobs = int(jobs)
-        forwarding_role = bool(forward_command(SEATS)) and seat in ROLE_NAMES
-        if seat in ROLE_NAMES and not forwarding_role:
-            role = seat
+        role = seat if seat in ROLE_NAMES else None
+        forwarding_role = bool(forward_command(SEATS)) and role is not None
+        if role and not forwarding_role:
             try:
                 seat = resolve_role(role)
             except RoleError as exc:
@@ -157,8 +168,7 @@ def main() -> int:
             raise ValueError("max_concurrency 必须为正整数")
         if not forwarding_role and cfg.get("kind") != "agent_use" and not cfg.get("argv_ro"):
             raise ValueError(f"座位 {seat} 不支持只读任务")
-        if not timeout.isascii() or not timeout.isdigit() or int(timeout) <= 0:
-            raise ValueError("超时应为正整数秒")
+        timeout = str(timeout or default_timeout(seat, role)) if not forwarding_role or timeout else None
         if not Path(workdir).is_dir():
             raise ValueError(f"工作目录不存在：{workdir}")
         workdir = str(Path(workdir).resolve())

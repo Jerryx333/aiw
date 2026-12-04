@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """会诊：同一个 prompt 同时发给几家（只读、不顶替），收齐各自的独立意见。
 
-    aiw panel <workdir> <timeout_s> <prompt_file|prompt文本|-> [seat ...] [--attach 文件 ...] [--prior 文件] [--free] [--full] [--text] [--schema 文件]
+    aiw panel <workdir> [timeout_s] <prompt_file|prompt文本|-> [seat ...] [--attach 文件 ...] [--prior 文件] [--free] [--full] [--text] [--schema 文件]
     第三个参数写 - 时从标准输入读 prompt。
     --free 使用 panel_free 免费座位，同样去掉主会话自己；不能同时显式指定座位。
     --attach 预检读取一次，渲染进共用 prompt 快照，各家（含 CLI 座位）收到同一份全文；合计超过 30KB 提醒。
@@ -67,7 +67,7 @@ def ask(seat: str, workdir: str, timeout: str, prompt_file: str, out: Path, full
         env["AIW_RESULT_FILE"] = str(out / f"{seat}.result.json")
         argv += ["--schema", schema]
     # 带 schema 时 worker 最多跑两次（一次格式重交），外层要给够两次的时间。
-    limit = (2 if schema else 1) * int(timeout) + float(os.environ.get("AIW_PANEL_GRACE", "90"))
+    limit = (2 if schema else 1) * (4 * int(timeout) + 5) + float(os.environ.get("AIW_PANEL_GRACE", "90"))
     p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         stdout, stderr = p.communicate(timeout=limit)
@@ -96,17 +96,16 @@ def main() -> int:
     if dispatch_unavailable():
         return 64
     sys.path.insert(0, str(HERE))
-    from ai_worker import read_stdin_prompt, split_argv, read_attachments, render_attachments, warn_large_attachments, AttachError, agent_use_workspace, main_agent, disabled_seat, print_disabled, errand_names, StateError
+    from ai_worker import read_stdin_prompt, split_argv, read_attachments, render_attachments, warn_large_attachments, AttachError, agent_use_workspace, main_agent, disabled_seat, print_disabled, errand_names, StateError, batch_positionals, default_timeout
     try:
         values = {}
         args, flags, attach = split_argv(sys.argv[1:], {"--attach", "--free", "--prior", "--full", "--text", "--schema"}, values=values)
+        if len(args) < 2:
+            raise AttachError(__doc__)
+        workdir, timeout, prompt_file, seats = batch_positionals(args)
     except AttachError as e:
         print(e, file=sys.stderr)
         return 64
-    if len(args) < 3:
-        print(__doc__, file=sys.stderr)
-        return 64
-    workdir, timeout, prompt_file, *seats = args
     prior = None
     if "prior" in values:
         try:
@@ -209,7 +208,7 @@ def main() -> int:
             print(e, file=sys.stderr)
             return 64
     elif not Path(prompt_file).is_file():
-        # 第三个参数不是文件就当 prompt 文本，落盘后再分发
+        # 说明参数不是文件就当 prompt 文本，落盘后再分发
         text, prompt_file = prompt_file, None
     out = STATE / "panels" / format_panel_id(dt.datetime.now(), os.getpid())
     out.mkdir(parents=True, exist_ok=True)
@@ -226,7 +225,7 @@ def main() -> int:
         print("## 主会话先验判断\n" + prior, flush=True)
     (out / "adjudication.md").write_text(ADJUDICATION, encoding="utf-8")
     with cf.ThreadPoolExecutor(max_workers=len(seats)) as ex:
-        results = list(ex.map(lambda s: ask(s, workdir, timeout, prompt_file, out, "--full" in flags, "--text" in flags, schema), seats))
+        results = list(ex.map(lambda s: ask(s, workdir, str(timeout or default_timeout(s)), prompt_file, out, "--full" in flags, "--text" in flags, schema), seats))
     ok = [r for r in results if r["rc"] == 0 and r["chars"] > 0]
     sufficient = len(ok) >= required_opinions
     summary = {"dir": str(out), "seats": results, "answered": [r["seat"] for r in ok],

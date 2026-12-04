@@ -5,7 +5,7 @@
     kind=cli        直接调用命令行（codex），可以写文件。
 
 用法：
-    aiw <seat> <workdir> <timeout_s> <prompt_file|-> [--ro] [--text] [--worktree] [--net | --no-net] [--deliver 目标绝对目录] [--no-fallback] [--chain seat-a,seat-b] [--no-findings] [--attach 文件 ...] [--verify 命令 ...] [--verify-timeout 秒] [--effort low|medium|high]
+    aiw <seat> <workdir> [timeout_s] <prompt_file|-> [--ro] [--text] [--worktree] [--net | --no-net] [--deliver 目标绝对目录] [--no-fallback] [--chain seat-a,seat-b] [--no-findings] [--attach 文件 ...] [--verify 命令 ...] [--verify-timeout 秒] [--effort low|medium|high]
         --worktree 只用于写任务：从当前 HEAD 创建 aiw/<run-id> 和 state/worktrees/<run-id>；macOS 上写时复制带上全部被忽略的文件（.env、node_modules 等）；结束后报告；无改动即时清理，已合并或过期 worktree 自动扫描清理。
         prompt_file 写 - 时从标准输入读 prompt，不用先建临时文件。
         --text 隐含 --ro；workspace 座位禁用工具；draft 自动启用。
@@ -37,13 +37,12 @@ import datetime as dt
 from platform_lock import acquire_lock, release_lock
 import hashlib
 import json
-import locale
+from queue import SimpleQueue
 import os
 from env_compat import agent_use_home, getenv, session_id, write_tui_session
 import re
 import shutil
 import shlex
-import selectors
 import signal
 import socket
 import stat
@@ -51,6 +50,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import threading
 import tomllib
 import uuid
 from pathlib import Path
@@ -653,15 +653,16 @@ class RunInterrupted(SystemExit):
         self.result = {"rc": code, "out": out, "err": err, "kind": "interrupted", "secs": 0}
 
 
-def stop_group(p):
+def stop_group(p, drain=None):
     """先给整组清理机会，再兜底杀掉仍存活的孙进程。"""
+    drain = drain or p.communicate
     # macOS 上进程组只剩僵尸时 killpg 报 EPERM。
     try:
         kill_tree(p.pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
         pass
     try:
-        p.communicate(timeout=5)
+        drain(timeout=5)
     except subprocess.TimeoutExpired:
         pass
     except Exception as e:
@@ -672,7 +673,7 @@ def stop_group(p):
         except (ProcessLookupError, PermissionError):
             pass
     try:
-        return p.communicate()
+        return drain()
     except Exception as e:
         print(f"警告：子进程收尾读取失败（{type(e).__name__}）", file=sys.stderr)
         return "", ""
@@ -766,91 +767,249 @@ def mirror_forward_stderr(stream, run_dir, activity):
             sys.stderr.flush()
 
 
-def collect_live(p, argv, timeout, run_dir, chunks, activity, *, relay):
-    deadline = time.monotonic() + timeout
-    try:
-        quiet_after = float(os.environ.get("AIW_QUIET_SECONDS", "600"))
-        if not 0 < quiet_after < float("inf"):
-            quiet_after = 600
-    except ValueError:
-        quiet_after = 600
-    last = time.monotonic()
-    state, kind = "working", None
-    published = last - 1
-    tails = [b"", b""]
-    with selectors.PollSelector() as selector:
-        for index, stream in enumerate((p.stdout, p.stderr)):
-            selector.register(stream, selectors.EVENT_READ, index)
-        while selector.get_map():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired(argv, timeout)
-            interval = min(1, remaining)
-            if state != "quiet":
-                interval = min(interval, max(0.01, quiet_after - (time.monotonic() - last)))
-            for key, _ in selector.select(interval):
-                index = key.data
-                data = os.read(key.fd, 65536)
-                if not data:
-                    selector.unregister(key.fileobj)
-                    continue
-                chunks[index].append(data)
-                last = time.monotonic()
-                activity[0] = time.time()
-                # Only publish fixed descriptions. CLI output can contain prompts,
-                # tool arguments and secrets in arbitrary formats.
-                tail = (tails[index] + data).decode("utf-8", "replace")
-                tails[index] = tail.rsplit("\n", 1)[-1][-512:].encode("utf-8")
-                prior = (state, kind)
-                for line in tail.splitlines():
-                    line = line[:512].strip()
-                    if not line:
+class LiveStatus:
+    def __init__(self, directory, relay):
+        self.directory = directory
+        self.relay = relay
+        self.events = SimpleQueue()
+        self.state, self.kind = "working", None
+        self.last_output = None
+        self.last = time.monotonic()
+        self.published = self.last - 1
+        self.tails = [b"", b""]
+        try:
+            self.quiet_after = float(os.environ.get("AIW_QUIET_SECONDS", "600"))
+        except ValueError:
+            self.quiet_after = 600
+        if not 0 < self.quiet_after < float("inf"):
+            self.quiet_after = 600
+        publish_run_status(directory, "working", relay=relay)
+
+    def receive(self, index, data, moment, wall_time):
+        self.last, self.last_output = moment, wall_time
+        # Output can contain secrets. Publish only fixed status descriptions.
+        tail = (self.tails[index] + data).decode("utf-8", "replace")
+        self.tails[index] = tail.rsplit("\n", 1)[-1][-512:].encode("utf-8")
+        prior = self.state, self.kind
+        for line in tail.splitlines():
+            line = line[:512].strip()
+            if not line:
+                continue
+            is_error = ERROR_PREFIX.match(line)
+            auth = AUTH_PAT.search(line) if is_error else AUTH_PAT.match(line)
+            if auth and (is_error or not auth.group("contextual_401")):
+                self.state, self.kind = "blocked", "auth"
+            elif PERMISSION_PAT.search(line):
+                self.state, self.kind = "blocked", "permission"
+            else:
+                self.state, self.kind = "working", None
+        if prior != (self.state, self.kind) or moment - self.published >= 1:
+            publish_run_status(self.directory, self.state, self.kind, wall_time, relay=self.relay)
+            self.published = moment
+
+    def update(self, *, final=False):
+        # Limit each pass to the events already queued so output cannot starve timeout checks.
+        for _ in range(self.events.qsize()):
+            self.receive(*self.events.get_nowait())
+        if not final and self.state != "quiet" and time.monotonic() - self.last >= self.quiet_after:
+            self.state, self.kind = "quiet", None
+            publish_run_status(self.directory, "quiet", last_output=self.last_output, relay=self.relay)
+
+
+class ActivityTimeout(subprocess.TimeoutExpired):
+    def __init__(self, argv, timeout, reason, elapsed, **output):
+        super().__init__(argv, timeout, **output)
+        self.reason = reason
+        self.detail = f"timeout ({reason} {elapsed:.0f}s)"
+
+    def diagnostic(self):
+        stderr = self.stderr or ""
+        separator = "\n" if stderr and not stderr.endswith("\n") else ""
+        return stderr + separator + self.detail + "\n"
+
+
+WORK_SCAN_SKIP = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__",
+                            ".next", ".cache", ".tox", ".gradle", "target"})
+
+
+def activity_snapshot(root, skip=(), excluded=None):
+    files = {}
+    if root is None:
+        return files
+    pending = [Path(root)]
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.name in skip:
                         continue
-                    is_error = ERROR_PREFIX.match(line)
-                    auth = AUTH_PAT.search(line) if is_error else AUTH_PAT.match(line)
-                    if auth and (is_error or not auth.group("contextual_401")):
-                        state, kind = "blocked", "auth"
-                    elif PERMISSION_PAT.search(line):
-                        state, kind = "blocked", "permission"
-                    else:
-                        state, kind = "working", None
-                if prior != (state, kind) or last - published >= 1:
-                    publish_run_status(run_dir, state, kind, activity[0], relay=relay)
-                    published = last
-            if state != "quiet" and time.monotonic() - last >= quiet_after:
-                state, kind = "quiet", None
-                publish_run_status(run_dir, state, last_output=activity[0], relay=relay)
-    while p.poll() is None:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise subprocess.TimeoutExpired(argv, timeout)
-        if state != "quiet" and time.monotonic() - last >= quiet_after:
-            state, kind = "quiet", None
-            publish_run_status(run_dir, state, last_output=activity[0], relay=relay)
-        time.sleep(min(0.1, remaining))
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            child = directory / entry.name
+                            if child != excluded:
+                                pending.append(child)
+                        else:
+                            stamp = entry.stat(follow_symlinks=False)
+                            files[entry.path] = (stamp.st_mtime_ns, stamp.st_size)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return files
 
 
-def captured_output(chunks, tail=b""):
-    return (b"".join(chunks) + (tail or b"")).decode(locale.getpreferredencoding(False)).replace("\r\n", "\n").replace("\r", "\n")
+class RunActivity:
+    def __init__(self, seat, run_dir, out_dir, workdir, transcript):
+        self.seat = seat
+        self.run_dir = run_dir
+        self.out_dir = out_dir
+        self.workdir = workdir
+        self.state = STATE.resolve()
+        self.transcript = transcript
+        self.transcript_size = 0
+        self.run_files = self.scan_run()
+        self.work_files = self.scan_work()
+
+    def scan_run(self):
+        files = activity_snapshot(self.run_dir)
+        if self.run_dir is not None:
+            # The publisher runs in the same process and does not count as executor activity.
+            status_path = self.run_dir / "status.json"
+            files.pop(str(status_path), None)
+            files.pop(str(status_path.with_suffix(f".json.{os.getpid()}.tmp")), None)
+        if self.out_dir is not None and (self.run_dir is None or not self.out_dir.is_relative_to(self.run_dir)):
+            files.update(activity_snapshot(self.out_dir))
+        return files
+
+    def scan_work(self):
+        return activity_snapshot(self.workdir, WORK_SCAN_SKIP, self.state)
+
+    def warn(self, elapsed, timeout):
+        print(f"[ai-worker] 提醒：{self.seat} 已 {elapsed:.0f} 秒无动静，再 {timeout:g} 秒无动静将停止",
+              file=sys.stderr, flush=True)
+        inflight = STATE / "inflight" / f"{os.getpid()}.json"
+        try:
+            data = load_json(inflight, None, strict=False)
+            if isinstance(data, dict):
+                save_json(inflight, {**data, "idle_warned": now()})
+        except OSError as error:
+            print(f"[ai-worker] 警告：写 idle_warned 失败：{error}", file=sys.stderr)
 
 
-def run_group(argv, timeout: float, *, status_dir=None, **kw) -> subprocess.CompletedProcess:
+class ProcessOutput:
+    """两路管道同时读，主线程可中断等待；Windows 管道也走同一路径。"""
+    def __init__(self, process, status=None):
+        self.process = process
+        self.status = status
+        self.streams = (process.stdout, process.stderr)
+        self.chunks = ([], [])
+        self.last_bytes = [0.0, 0.0]
+        self.readers = tuple(threading.Thread(target=self.read, args=(index, stream, chunks), daemon=True)
+                             for index, (stream, chunks) in enumerate(zip(self.streams, self.chunks)))
+        for reader in self.readers:
+            reader.start()
+
+    def read(self, index, stream, chunks):
+        with stream:
+            while chunk := stream.buffer.read1(65536):
+                chunks.append(chunk)
+                moment = time.monotonic()
+                self.last_bytes[index] = moment
+                if self.status is not None:
+                    self.status.events.put((index, chunk, moment, time.time()))
+
+    def decode(self, index, chunks, errors):
+        stream = self.streams[index]
+        return b"".join(chunks).decode(stream.encoding, errors or stream.errors).replace("\r\n", "\n").replace("\r", "\n")
+
+    def drain(self, timeout=None, *, errors=None):
+        deadline = None if timeout is None else time.monotonic() + timeout
+        remaining = lambda: None if deadline is None else max(0, deadline - time.monotonic())
+        for reader in self.readers:
+            reader.join(remaining())
+            if reader.is_alive():
+                raise subprocess.TimeoutExpired(self.process.args, timeout)
+        self.process.wait(timeout=remaining())
+        return tuple(self.decode(index, chunks, errors) for index, chunks in enumerate(self.chunks))
+
+    def drain_partial(self, timeout=None):
+        # 停止时管道末尾可能只读到半个多字节字符，仍保留已读取的内容。
+        return self.drain(timeout, errors="replace")
+
+    def wait(self, timeout, activity, started):
+        last = started
+        warned = False
+        next_files = started
+        work_interval = max(0.5, min(5, timeout / 2))
+        next_work = started + work_interval
+        while True:
+            if all(not reader.is_alive() for reader in self.readers) and self.process.poll() is not None:
+                return self.drain()
+            if self.status is not None:
+                self.status.update()
+            moment = time.monotonic()
+            if activity is None:
+                remaining = timeout - (moment - started)
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(self.process.args, timeout)
+                time.sleep(min(0.05, remaining))
+                continue
+            if moment - started >= 4 * timeout:
+                raise ActivityTimeout(self.process.args, timeout, "total", moment - started)
+            observed = max(self.last_bytes)
+            if moment >= next_files:
+                next_files = moment + min(1, timeout / 4)
+                files = activity.scan_run()
+                if files != activity.run_files:
+                    activity.run_files = files
+                    observed = moment
+                if activity.transcript:
+                    path = activity.transcript(self.chunks[1])
+                    if path is not None:
+                        try:
+                            size = Path(path).stat().st_size
+                            if size > activity.transcript_size:
+                                observed = moment
+                            activity.transcript_size = size
+                        except OSError:
+                            pass
+            if activity.workdir is not None and moment >= next_work:
+                next_work = moment + work_interval
+                files = activity.scan_work()
+                if files != activity.work_files:
+                    activity.work_files = files
+                    observed = moment
+            observed = max(observed, *self.last_bytes)
+            if observed > last:
+                last, warned = observed, False
+            current = time.monotonic()
+            if current - started >= 4 * timeout:
+                raise ActivityTimeout(self.process.args, timeout, "total", current - started)
+            idle = current - last
+            if idle >= timeout and not warned:
+                activity.warn(idle, timeout)
+                warned = True
+            if idle >= 2 * timeout:
+                raise ActivityTimeout(self.process.args, timeout, "idle", idle)
+            time.sleep(0.05)
+
+
+def run_group(argv, timeout: float, *, activity=None, status_dir=None, **kw) -> subprocess.CompletedProcess:
     """子进程独立成组；登记完成才允许中断，清理期间不重入 communicate。"""
     global ACTIVE_PROCESS
     p = None
     watchdog = None
+    output = None
     writer = reader = None
     out = err = ""
-    chunks = [[], []]
-    activity = [None]
-    live = status_dir is not None and hasattr(selectors, "PollSelector")
     relay = os.environ.get("AIW_NO_FORWARD") == "1" and "--chain" in sys.argv[1:]
-    if live:
-        publish_run_status(status_dir, "working", relay=relay)
+    status = LiveStatus(status_dir, relay) if status_dir is not None else None
     try:
         try:
             with deferred_signals():
-                p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=not live, **popen_kwargs(), **kw)
+                p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **popen_kwargs(), **kw)
+                started = time.monotonic()
                 ACTIVE_PROCESS = p
                 try:
                     # os.pipe descriptors are non-inheritable; only the read end
@@ -866,39 +1025,31 @@ def run_group(argv, timeout: float, *, status_dir=None, **kw) -> subprocess.Comp
                 finally:
                     if reader is not None:
                         os.close(reader)
+                if activity is not None or status is not None:
+                    output = ProcessOutput(p, status)
             with interruptible_signals():
-                if live:
-                    collect_live(p, argv, timeout, status_dir, chunks, activity, relay=relay)
-                    out, err = captured_output(chunks[0]), captured_output(chunks[1])
-                    p.stdout.close()
-                    p.stderr.close()
-                else:
-                    out, err = p.communicate(timeout=timeout)
+                out, err = output.wait(timeout, activity, started) if output else p.communicate(timeout=timeout)
         except RunInterrupted as e:
             with deferred_signals():
                 if p is not None:
-                    out, err = stop_group(p)
-                    if live:
-                        out = captured_output(chunks[0], out if isinstance(out, bytes) else b"")
-                        err = captured_output(chunks[1], err if isinstance(err, bytes) else b"")
+                    out, err = stop_group(p, output.drain_partial) if output else stop_group(p)
                 e.result.update(out=out, err=err)
             raise
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as error:
             try:
                 with deferred_signals():
-                    out, err = stop_group(p)
-                    if live:
-                        out = captured_output(chunks[0], out if isinstance(out, bytes) else b"")
-                        err = captured_output(chunks[1], err if isinstance(err, bytes) else b"")
+                    out, err = stop_group(p, output.drain_partial) if output else stop_group(p)
             except RunInterrupted as e:
                 e.result.update(out=out, err=err)
                 raise
-            raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err)
+            error.output, error.stderr = out, err
+            raise
         return subprocess.CompletedProcess(argv, p.returncode, out, err)
     finally:
-        if live:
+        if status is not None:
+            status.update(final=True)
             publish_run_status(status_dir, "done" if sys.exc_info()[0] is None and p and p.returncode == 0 else "error",
-                               last_output=activity[0])
+                               last_output=status.last_output)
         try:
             # A successful cleanup must not replace an exception already unwinding.
             with deferred_signals(deliver=sys.exc_info()[0] is None):
@@ -958,26 +1109,71 @@ def resolved_transcript_path(path: Path) -> str | None:
         return None
 
 
+CODEX_SESSION = re.compile(
+    r"(?m)^session id:[ \t]*([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})[ \t]*$"
+)
+
+
+def codex_rollouts(session, config_dir=None):
+    roots = [Path(config_dir)] if config_dir else []
+    roots.extend((Path.home() / ".codex", STATE / "codex-home"))
+    seen = set()
+    for root in roots:
+        home = root.expanduser().resolve()
+        if home not in seen:
+            seen.add(home)
+            yield from sorted(home.glob(f"sessions/*/*/*/rollout-*-{session}.jsonl"))
+
+
+def claude_transcripts(session, config_dir):
+    root = Path(config_dir or Path.home() / ".claude").expanduser()
+    return sorted((root / "projects").glob(f"*/{session}.jsonl"))
+
+
+def live_transcript(claude_session, adapter, env):
+    if not claude_session and adapter != "codex":
+        return None
+    session = claude_session
+    offset = 0
+    tail = ""
+    path = None
+
+    def find(chunks):
+        nonlocal session, offset, tail, path
+        if path is not None:
+            return path
+        if not session:
+            batch = chunks[offset:]
+            offset += len(batch)
+            for chunk in batch:
+                text = tail + chunk.decode(errors="replace")
+                match = CODEX_SESSION.search(text)
+                if match:
+                    session = match[1]
+                    break
+                tail = text[-256:]
+            if not session:
+                return None
+        try:
+            paths = (claude_transcripts(session, env.get("CLAUDE_CONFIG_DIR")) if claude_session
+                     else codex_rollouts(session, env.get("CODEX_HOME")))
+            path = next(iter(paths), None)
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return path
+
+    return find
+
+
 def codex_tokens(stderr: str) -> dict:
     """Best-effort measurement only; never change the outcome of an attempt."""
     fields = {}
     try:
-        session = re.search(r"(?m)^session id:[ \t]*([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})[ \t]*$", stderr)
+        session = CODEX_SESSION.search(stderr)
         reason = "no_session_id"
         if session:
             fields["transcript"] = {"kind": "codex_rollout", "id": session[1], "path": None}
-            roots = []
-            if os.environ.get("CODEX_HOME"):
-                roots.append(Path(os.environ["CODEX_HOME"]))
-            roots.extend((Path.home() / ".codex", STATE / "codex-home"))
-            seen = set()
-            paths = []
-            for root in roots:
-                home = root.expanduser().resolve()
-                if home in seen or not home.exists():
-                    continue
-                seen.add(home)
-                paths.extend(sorted(home.glob(f"sessions/*/*/*/rollout-*-{session[1]}.jsonl")))
+            paths = list(codex_rollouts(session[1], os.environ.get("CODEX_HOME")))
             reason = "rollout_missing" if not paths else "rollout_unparsed"
             if paths:
                 fields["transcript"]["path"] = resolved_transcript_path(paths[0])
@@ -1060,8 +1256,7 @@ def claude_tokens(session: str, config_dir: str | None = None) -> dict:
     同一条消息分块重复记的只算一次；任一条缺输入或输出分项就整次未知。"""
     fields = {"transcript": {"kind": "claude_transcript", "id": session, "path": None}} if session else {}
     try:
-        root = Path(config_dir or Path.home() / ".claude").expanduser()
-        paths = sorted((root / "projects").glob(f"*/{session}.jsonl"))
+        paths = claude_transcripts(session, config_dir)
         if not paths:
             return {**fields, "tokens": None, "tokens_null_reason": "transcript_missing"}
         if fields:
@@ -2330,7 +2525,7 @@ def run_agent_use(seat: str, prompt: str, workdir: str, timeout: int, fixed_mode
             temporary = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="ai-worker-", dir=run_dir / 'scratch')))
             task, out_dir = temporary / "task.txt", temporary / "result"
             task.write_text(prompt, encoding="utf-8")
-        result = run_agent_use_files(cfg, script, task, out_dir, run_dir, workdir, timeout, ro=ro or cfg.get("ro_only", False), text=text)
+        result = run_agent_use_files(cfg, script, task, out_dir, run_dir, workdir, timeout, ro=ro or cfg.get("ro_only", False), text=text, seat=seat)
         if result.get("unknown_reason"):
             contract_observation(workdir, seat,
                 f"agent-use 返回未知 reason={result['reason']}，按 other 处理；请更新 AGENT_USE_REASON",
@@ -2362,9 +2557,9 @@ def agent_use_supports_workspace(script: Path) -> bool:
         return False
 
 
-def run_agent_use_files(cfg, script, task, out_dir, run_dir, workdir, timeout, ro=True, text=False) -> dict:
+def run_agent_use_files(cfg, script, task, out_dir, run_dir, workdir, timeout, ro=True, text=False, *, seat=None) -> dict:
     argv = [sys.executable, "-B", str(script), str(task), str(out_dir),
-            "--order", cfg["provider"], "--timeout", str(timeout)]
+            "--order", cfg["provider"], "--timeout", str(4 * timeout)]
     if cfg.get("model"):
         argv += ["--model", f"{cfg['provider']}={cfg['model']}"]
     if "fallback_models" in cfg:
@@ -2379,32 +2574,39 @@ def run_agent_use_files(cfg, script, task, out_dir, run_dir, workdir, timeout, r
     elif cfg.get("require_no_tools"):
         argv.append("--require-no-tools")
     t0 = time.time()
-    outer_timeout = False
+    timeout_error = None
+    activity = RunActivity(seat or cfg["provider"], run_dir, out_dir, Path(workdir) if not ro else None, None)
     try:
-        # 给 agent-use 自己的超时控制留余量（它会清理供应商进程组），外层只兜底
-        p = run_group(argv, timeout + 30, status_dir=run_dir, cwd=workdir, stdin=subprocess.DEVNULL,
-                      env=child_env(run_dir / 'scratch' if run_dir else None))
+        p = run_group(argv, timeout, status_dir=run_dir, cwd=workdir, stdin=subprocess.DEVNULL,
+                      env=child_env(run_dir / 'scratch' if run_dir else None), activity=activity)
     except RunInterrupted as e:
         e.result.update(run_dir=str(run_dir) if run_dir is not None else None)
         raise
-    except subprocess.TimeoutExpired as e:
-        outer_timeout = True
-        stderr = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
-        p = subprocess.CompletedProcess(argv, 124, "", stderr)
+    except ActivityTimeout as e:
+        timeout_error = e
+        p = subprocess.CompletedProcess(argv, 124, e.stdout or "", e.stderr or "")
+    outer_timeout = timeout_error is not None
     secs = round(time.time() - t0, 1)
     if run_dir is not None:
-        write_run_file(run_dir / "stderr.txt", p.stderr, 200 * 1024)
+        write_run_file(run_dir / "stderr.txt", timeout_error.diagnostic() if outer_timeout else p.stderr, 200 * 1024)
     response = out_dir / "response.txt"
-    text = response.read_text(encoding="utf-8") if not outer_timeout and response.exists() else ""
+    if outer_timeout:
+        try:
+            text = response.read_text(encoding="utf-8", errors="replace") or p.stdout
+        except OSError:
+            text = p.stdout
+    else:
+        text = response.read_text(encoding="utf-8") if response.exists() else ""
     output_saved = False
     if text and run_dir is not None:
         output_saved = write_run_file(run_dir / "output.md", text)
     status = load_json(out_dir / "status.json", {}, strict=False)
-    attempts = status.get("attempts") if isinstance(status, dict) else None
+    status = status if isinstance(status, dict) else {}
+    attempts = status.get("attempts")
     attempts = attempts if isinstance(attempts, list) else []
     att = attempts[-1] if attempts and isinstance(attempts[-1], dict) else {}
     version_fields = {}
-    if isinstance(status, dict) and "scheduler_versions" in status:
+    if "scheduler_versions" in status:
         # Optional diagnostics must never prevent protocol validation/fallback.
         try:
             versions = {"scheduler": status["scheduler_versions"],
@@ -2413,7 +2615,7 @@ def run_agent_use_files(cfg, script, task, out_dir, run_dir, workdir, timeout, r
                 json.dumps(versions, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:12]
         except Exception:
             pass
-    version = status.get("protocol_version") if isinstance(status, dict) else None
+    version = status.get("protocol_version")
     if not outer_timeout and (type(version) is not int or version != 1):
         return {**version_fields, "rc": 1, "out": "", "kind": "incompatible", "secs": secs,
                 "run_dir": str(run_dir) if run_dir is not None else None,
@@ -2432,8 +2634,9 @@ def run_agent_use_files(cfg, script, task, out_dir, run_dir, workdir, timeout, r
         reason = next((a.get("reason") for a in reversed(attempts) if isinstance(a, dict) and a.get("reason")), None) or status.get("reason")
         if reason in {"payment_required", "credits_exhausted", "not_free"}:
             base.setdefault("paid_evidence", reason)
-        return {**base, "out": "", "kind": "timeout", "rc": 124,
-                "err": "timeout (outer)", "outer_timeout": True}
+        return {**base, "out": text, "kind": "timeout", "rc": 124,
+                "err": timeout_error.detail, "outer_timeout": True,
+                "timeout_reason": timeout_error.reason, "timeout_s": timeout}
     if p.returncode == 0 and status.get("state") == "staged_for_review" and status.get("accepted") is False:
         kind = "ok" if text.strip() else "empty"
         if kind == "ok" and looks_like_tool_calls(text):
@@ -2885,27 +3088,30 @@ def _run_seat(seat: str, prompt: str, workdir: str, timeout: int, ro: bool, effo
     save_baseline(run_dir, baseline_status)
     write_run_file(run_dir / "task.txt", prompt)
     t0 = time.time()
-    timed_out = False
+    timeout_error = None
+    activity = RunActivity(seat, run_dir, None, Path(workdir) if not ro else None,
+                           live_transcript(claude_session, seat_adapter(seat), env))
     try:
-        p = run_group(argv, timeout, status_dir=run_dir, cwd=workdir, stdin=subprocess.DEVNULL, env=env)
+        p = run_group(argv, timeout, status_dir=run_dir, cwd=workdir, stdin=subprocess.DEVNULL, env=env, activity=activity)
         rc, out, err = p.returncode, p.stdout, p.stderr
     except RunInterrupted as e:
         e.result.update(run_dir=str(run_dir) if run_dir is not None else None)
         raise
-    except subprocess.TimeoutExpired as e:
+    except ActivityTimeout as e:
         rc, out, err = 124, e.stdout or "", e.stderr or ""
-        timed_out = True
+        timeout_error = e
     output_saved = False
     if run_dir is not None:
         output_saved = write_run_file(run_dir / "output.md", out)
-        write_run_file(run_dir / "stderr.txt", err, 200 * 1024)
+        write_run_file(run_dir / "stderr.txt", timeout_error.diagnostic() if timeout_error else err, 200 * 1024)
     secs = round(time.time() - t0, 1)
-    token_fields = codex_tokens(err) if timed_out and seat_adapter(seat) == "codex" else None
-    if timed_out:
-        err = "timeout"
+    token_fields = codex_tokens(err) if timeout_error and seat_adapter(seat) == "codex" else None
+    if timeout_error:
+        err = timeout_error.detail
     elif rc != 0 and out.strip():
         err = err + "\n[stdout] " + out.strip()[-500:]
-    return {"rc": rc, "out": out, "err": err, "kind": "timeout" if timed_out else classify(rc, out, err), "output_saved": output_saved,
+    return {"rc": rc, "out": out, "err": err, "kind": "timeout" if timeout_error else classify(rc, out, err), "output_saved": output_saved,
+            **({"timeout_reason": timeout_error.reason, "timeout_s": timeout} if timeout_error else {}),
             "secs": secs, "run_dir": str(run_dir) if run_dir is not None else None,
             **({"token_fields": token_fields} if token_fields is not None else {}),
             **({"claude_session": claude_session, "claude_config_dir": env.get("CLAUDE_CONFIG_DIR")} if claude_session else {})}
@@ -3067,6 +3273,37 @@ def sensitive(rel: str) -> bool:
 
 class AttachError(ValueError):
     pass
+
+
+ROLE_TIMEOUTS = {"write": 2400, "review": 1800, "draft": 1200}
+
+
+def default_timeout(seat, role=None):
+    return SEATS["seats"].get(seat, {}).get("default_timeout", ROLE_TIMEOUTS.get(role, 1800))
+
+
+def parse_timeout(value):
+    if not value.isdecimal() or int(value) <= 0:
+        raise AttachError(f"超时应为正整数秒，收到 {value!r}")
+    return int(value)
+
+
+def dispatch_positionals(args):
+    if len(args) == 4:
+        seat, workdir, timeout, prompt = args
+        return seat, workdir, parse_timeout(timeout), prompt
+    if len(args) == 3 and not args[2].isdigit():
+        seat, workdir, prompt = args
+        return seat, workdir, None, prompt
+    raise AttachError("需要 <座位或角色> <工作目录> [超时秒数] <说明文件>")
+
+
+def batch_positionals(args):
+    workdir, *rest = args
+    timeout = parse_timeout(rest.pop(0)) if rest and rest[0].isdigit() else None
+    if not rest:
+        raise AttachError("缺少说明文件")
+    return workdir, timeout, rest[0], rest[1:]
 
 
 def split_argv(argv: list[str], allowed: set[str], *, values: dict | None = None) -> tuple[list[str], set[str], list[str]]:
@@ -3463,8 +3700,7 @@ def forward_dispatch(command, seat, workdir, timeout_s, prompt_file, flags, atta
         print('[ai-worker] --verify 只用于写任务', file=sys.stderr)
         return 64
     try:
-        if not timeout_s.isdigit() or int(timeout_s) <= 0:
-            raise AttachError(f'超时应为正整数秒，收到 {timeout_s!r}')
+        timeout = parse_timeout(timeout_s)
         if not Path(workdir).is_dir():
             raise AttachError(f'工作目录不存在：{workdir}')
         workdir = str(Path(workdir).resolve())
@@ -3550,7 +3786,7 @@ def forward_dispatch(command, seat, workdir, timeout_s, prompt_file, flags, atta
                 'session': session_id(), 'claude_pid': os.environ.get('CLAUDE_PID') or None,
                 **identity, 'executor': 'forward', 'actual': seat, 'model': 'default',
                 'workdir': workdir, 'prompt': prompt_id, 'ro': ro,
-                'timeout': int(timeout_s), 'started': now(),
+                'timeout': timeout, 'started': now(),
                 'panel': os.environ.get('AIW_PANEL_DIR') or None,
                 'nested': os.environ.get('AIW_NESTED') == '1', 'run_dir': str(run_dir),
             })
@@ -3700,13 +3936,15 @@ def _dispatch(inflight: Path | None, attempt: dict, *, before_execute=None, stac
     if os.environ.get("AIW_NESTED") == "1" and "--allow-nested" not in flags:
         print("已在被外包的会话里，不再嵌套派单", file=sys.stderr)
         return 64
-    if len(args) != 4:
+    try:
+        seat, workdir, requested_timeout, prompt_file = dispatch_positionals(args)
+    except AttachError as error:
+        print(f"[ai-worker] {error}", file=sys.stderr)
         print(__doc__, file=sys.stderr)
         return 64
     if "--net" in flags and "--no-net" in flags:
         print("[ai-worker] --net 与 --no-net 不能同时使用", file=sys.stderr)
         return 64
-    seat, workdir, timeout_s, prompt_file = args
     from seats_config import BUILTIN_COMMANDS
     if seat in BUILTIN_COMMANDS:
         print('[ai-worker] 内置命令不能作为点名座位执行', file=sys.stderr)
@@ -3790,7 +4028,8 @@ def _dispatch(inflight: Path | None, attempt: dict, *, before_execute=None, stac
             print(f'[ai-worker] {exc}', file=sys.stderr)
             return 64
         if command:
-            rc = forward_dispatch(command, requested_seat, workdir, timeout_s, prompt_file, flags, attach, values, attempt,
+            wire_timeout = requested_timeout or default_timeout(chain[0], role)
+            rc = forward_dispatch(command, requested_seat, workdir, str(wire_timeout), prompt_file, flags, attach, values, attempt,
                                   inflight, chain=chain, before_execute=before_execute, prompt=stdin_prompt)
             if rc is not None:
                 return rc
@@ -3843,13 +4082,9 @@ def _dispatch(inflight: Path | None, attempt: dict, *, before_execute=None, stac
     if effort is not None and seat_cfg and not supports_effort(seat):
         print(f"[ai-worker] {seat}：该座位不支持 --effort", file=sys.stderr)
         return 64
-    if not timeout_s.isdigit() or int(timeout_s) <= 0:
-        print(f"[ai-worker] 超时应为正整数秒，收到 {timeout_s!r}", file=sys.stderr)
-        return 64
     if not Path(workdir).is_dir():
         print(f"[ai-worker] 工作目录不存在：{workdir}", file=sys.stderr)
         return 64
-    timeout = int(timeout_s)
     workdir = str(Path(workdir).resolve())
     try:
         prompt = stdin_prompt if stdin_prompt is not None else Path(prompt_file).read_text(encoding="utf-8")
@@ -3931,6 +4166,7 @@ def _dispatch(inflight: Path | None, attempt: dict, *, before_execute=None, stac
             outside_free_window = False
             promotion_expired = False
             for s in chain:
+                timeout = requested_timeout or default_timeout(s, role)
                 if s not in SEATS['seats']:
                     print(f"[{s}] 顶替跳过：本机座位表中不存在", file=sys.stderr)
                     continue
@@ -4101,7 +4337,7 @@ def _dispatch(inflight: Path | None, attempt: dict, *, before_execute=None, stac
                     token_fields = run_tokens(s, r)
                     ledger({**actual_fields, **repo_fields, **change_fields, **verify_fields, **({"agent_use_versions": r["agent_use_versions"]} if "agent_use_versions" in r else {}), **({"findings_n": len(parsed["observations"])} if parsed is not None else {}), **declared_fields(raw_output if r["kind"] in ("ok", "format") else None), "via": via, **effort_fields, "seat": seat, "actual": s, "prompt": prompt_id, "ro": actual_ro, "model": r.get("model") or SEATS["seats"][s].get("model") or "default",
                             "run_dir": r.get("run_dir"),
-                            **{key: r[key] for key in ('capabilities', 'delivery') if key in r},
+                            **{key: r[key] for key in ('capabilities', 'delivery', 'timeout_reason', 'timeout_s') if key in r},
                             "kind": r["kind"], "rc": r["rc"], "secs": r["secs"], "substituted": s != seat,
                             "err_tail": r["err"][-300:],
                             **({"forward_refused": forward_refused} if forward_refused else {}),
@@ -4160,7 +4396,7 @@ def _dispatch(inflight: Path | None, attempt: dict, *, before_execute=None, stac
                     print(r["err"][-500:], file=sys.stderr)
                     return 1
                 if r["kind"] == "timeout":
-                    print(f"[{s}] 超时 {timeout}s，不换座位重跑。多半是活切太大，请拆任务。", file=sys.stderr)
+                    print(f"[{s}] 超时（T={timeout}s）：{r['err']}。不换座位重跑。", file=sys.stderr)
                     return 124
                 if r["kind"] == "fatal":
                     print(f"[{s}] 缺少必需凭据或在等钥匙串授权（agent-use 要求立即停止），不顶替。{SEATS['seats'][s].get('login_hint', '')}", file=sys.stderr)

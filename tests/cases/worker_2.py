@@ -68,17 +68,17 @@ def popen(argv, **kw):
         Path(os.environ['WATCHDOG_PID']).write_text(str(p.pid))
     return p
 w.subprocess.Popen = popen
-original_collect = w.collect_live
-def collect(p, argv, timeout, *args, **kwargs):
+original_wait = w.ProcessOutput.wait
+def wait(self, timeout, activity, started):
     if os.environ['WATCHDOG_MODE'] == 'timeout':
         deadline = time.monotonic() + 30
         while not Path(os.environ['TIMEOUT_TRIGGER']).exists():
             if time.monotonic() >= deadline:
                 raise AssertionError('超时握手未到达')
             time.sleep(.02)
-        timeout = .01
-    return original_collect(p, argv, timeout, *args, **kwargs)
-w.collect_live = collect
+        return original_wait(self, .01, activity, time.monotonic())
+    return original_wait(self, timeout, activity, started)
+w.ProcessOutput.wait = wait
 try:
     sys.exit(w.main())
 finally:

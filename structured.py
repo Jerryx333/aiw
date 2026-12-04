@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """结构化结果协议：派单时指定 JSON Schema，执行方按格式交，aiw 校验，不合格同座位重交一次。
 
-    aiw <seat> <workdir> <timeout_s> <prompt_file|-> ... --schema <schema.json> [--json]
+    aiw <seat> <workdir> [timeout_s] <prompt_file|-> ... --schema <schema.json> [--json]
 
 外包一层（run）：内层仍是完整的 ai_worker（转发、顶替、账本、熔断照旧），说明末尾追加格式要求；
 内层在原始回答上校验（inner_check），不合格记账本 kind=format 并返回 2；
@@ -328,9 +328,9 @@ def run(argv: list[str]) -> int:
     if os.environ.get("AIW_NESTED") == "1" and "--allow-nested" not in rest:
         print("已在被外包的会话里，不再嵌套派单", file=sys.stderr)
         return 64
-    if len(positions) != 4:
-        return fail("用法：aiw <seat> <workdir> <timeout_s> <prompt_file|-> … --schema <文件> [--json]")
-    seat_at, prompt_at = positions[0], positions[3]
+    if len(positions) not in (3, 4) or (len(positions) == 3 and rest[positions[-1]].isdigit()):
+        return fail("用法：aiw <seat> <workdir> [timeout_s] <prompt_file|-> … --schema <文件> [--json]")
+    seat_at, prompt_at = positions[0], positions[-1]
     prompt_file = rest[prompt_at]
     try:
         if prompt_file == "-":

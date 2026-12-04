@@ -115,11 +115,11 @@ def codex_tokens_fallback():
         # Inject a timeout carrying captured stderr; token extraction must survive timeout normalization.
         script = ("import ai_worker as w; import os; from pathlib import Path\n"
                   "def run(*a, **k):\n"
-                  " raise w.subprocess.TimeoutExpired(a[0], a[1], output='', "
+                  " raise w.ActivityTimeout(a[0], a[1], 'idle', 2, output='', "
                   "stderr=Path(os.environ['FAKE_CODEX_STDERR']).read_text())\n"
                   "w.run_group=run\nraise SystemExit(w.main())")
         result, row = token_worker(t, f'session id: {sid}\n', script=script)
-        check(result.returncode == 124 and row['kind'] == 'timeout' and row['err_tail'] == 'timeout'
+        check(result.returncode == 124 and row['kind'] == 'timeout' and row['err_tail'] == 'timeout (idle 2s)'
               and row['tokens']['source'] == 'rollout' and row['tokens']['input'] == 900, str(row) + result.stderr)
         ref = dict(kind='codex_rollout', id=sid, path=str(path.resolve()))
         check(row.get('transcript') == ref, row)
