@@ -60,23 +60,7 @@ def popen(argv, **kw):
     is_watchdog = argv[:2] == [sys.executable, '-c'] and argv[2] == w.WATCHDOG_CODE
     if is_watchdog and os.environ['WATCHDOG_MODE'] == 'failed':
         raise OSError('simulated watchdog spawn failure')
-    is_executor = argv[0] == os.environ['CODEX_BIN']
     p = original_popen(argv, **kw)
-    if is_executor and os.environ['WATCHDOG_MODE'] == 'timeout':
-        original_communicate = p.communicate
-        first_wait = True
-        def communicate(*args, **kwargs):
-            nonlocal first_wait
-            if first_wait:
-                first_wait = False
-                deadline = time.monotonic() + 30
-                while not Path(os.environ['TIMEOUT_TRIGGER']).exists():
-                    if time.monotonic() >= deadline:
-                        raise AssertionError('超时握手未到达')
-                    time.sleep(.02)
-                kwargs['timeout'] = .01
-            return original_communicate(*args, **kwargs)
-        p.communicate = communicate
     if is_watchdog:
         assert w.DEFERRED_DEPTH > 0, '看门狗启动未延迟信号'
         assert not os.get_inheritable(kw['stdin']), '管道读端可被继承'
@@ -84,6 +68,17 @@ def popen(argv, **kw):
         Path(os.environ['WATCHDOG_PID']).write_text(str(p.pid))
     return p
 w.subprocess.Popen = popen
+original_collect = w.collect_live
+def collect(p, argv, timeout, *args, **kwargs):
+    if os.environ['WATCHDOG_MODE'] == 'timeout':
+        deadline = time.monotonic() + 30
+        while not Path(os.environ['TIMEOUT_TRIGGER']).exists():
+            if time.monotonic() >= deadline:
+                raise AssertionError('超时握手未到达')
+            time.sleep(.02)
+        timeout = .01
+    return original_collect(p, argv, timeout, *args, **kwargs)
+w.collect_live = collect
 try:
     sys.exit(w.main())
 finally:
