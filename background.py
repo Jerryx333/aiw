@@ -114,9 +114,10 @@ def start(argv: list[str]) -> int:
         print("[aiw bg] 已在被外包的会话里，不能后台派单（执行方不得联系或唤醒其它会话）", file=sys.stderr)
         return 64
     notify = "--no-notify" not in argv
-    argv = [a for a in argv if a not in ("--background", "--no-notify")]
     sys.path.insert(0, str(HERE))
-    from ai_worker import AttachError, dispatch_positionals, split_argv
+    from ai_worker import AttachError, dispatch_command_digest, dispatch_positionals, split_argv
+    command = dispatch_command_digest(argv)
+    argv = [a for a in argv if a not in ("--background", "--no-notify")]
     try:
         values = {}
         args, flags, _ = split_argv(argv, DISPATCH_FLAGS, values=values)
@@ -162,7 +163,7 @@ def start(argv: list[str]) -> int:
         prompt = path / "prompt.md"
         prompt.write_text(stdin_prompt, encoding="utf-8")
         argv[argv.index("-")] = str(prompt)
-    job = {"id": job_id, "argv": argv, "cwd": os.getcwd(), "started_at": now(), "state": "running",
+    job = {"id": job_id, "argv": argv, "command": command, "cwd": os.getcwd(), "started_at": now(), "state": "running",
            "notify": {"address": address} if address else {"disabled": reason}}
     save(path, job)
     # 先在这里拿锁再交给监工，status 从第一刻起就判得出活着，没有「刚启动误报 lost」的空档。
@@ -250,8 +251,12 @@ def supervise(job_id: str, lock_fd: str) -> int:
     child = None
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, forward)
+    env = dict(os.environ)
+    env.pop("AIW_BACKGROUND_COMMAND_DIGEST", None)
+    if isinstance(job.get("command"), str):
+        env["AIW_BACKGROUND_COMMAND_DIGEST"] = job["command"]
     with (path / "stdout.log").open("wb") as out, (path / "stderr.log").open("wb") as err:
-        child = subprocess.Popen(worker, stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=job["cwd"])
+        child = subprocess.Popen(worker, stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=job["cwd"], env=env)
         while True:
             try:
                 rc = child.wait()

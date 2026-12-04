@@ -39,6 +39,7 @@ def idle_warning_and_stop():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         state, argv, env = cli_case(root, "print('partial', flush=True)\ntime.sleep(30)\n", seconds=4)
+        env["AIW_QUIET_SECONDS"] = "5.5"
         with (root / "stderr").open("w+") as stderr:
             started = time.monotonic()
             with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=stderr, text=True) as proc:
@@ -49,7 +50,14 @@ def idle_warning_and_stop():
                     return warning and inflight.exists() and json.loads(inflight.read_text()).get("idle_warned")
                 wait_until(warned, "未在停止前看见提醒与 idle_warned", timeout=8)
                 check(proc.poll() is None and time.monotonic() - started >= 3.8, "提醒过早或已经停止")
+                inflight = json.loads((state / "inflight" / f"{proc.pid}.json").read_text())
+                status_path = Path(inflight["run_dir"]) / "status.json"
+                # Publish quiet after the idle warning, while the idle stop deadline is pending.
+                wait_until(lambda: json.loads(status_path.read_text())["state"] == "quiet",
+                           "停止前未发布 quiet", timeout=4)
                 proc.communicate(timeout=12)
+                status = json.loads(status_path.read_text())
+                check(status["state"] == "error" and status["lastOutputAt"] is not None, str(status))
                 check(proc.returncode == 124, str(proc.returncode))
         row = result_row(state)
         check(7.8 <= row["secs"] < 12 and row["kind"] == "timeout" and row["timeout_reason"] == "idle"

@@ -68,6 +68,17 @@ def popen(argv, **kw):
         Path(os.environ['WATCHDOG_PID']).write_text(str(p.pid))
     return p
 w.subprocess.Popen = popen
+original_wait = w.ProcessOutput.wait
+def wait(self, timeout, activity, started):
+    if os.environ['WATCHDOG_MODE'] == 'timeout':
+        deadline = time.monotonic() + 30
+        while not Path(os.environ['TIMEOUT_TRIGGER']).exists():
+            if time.monotonic() >= deadline:
+                raise AssertionError('超时握手未到达')
+            time.sleep(.02)
+        return original_wait(self, .01, activity, time.monotonic())
+    return original_wait(self, timeout, activity, started)
+w.ProcessOutput.wait = wait
 try:
     sys.exit(w.main())
 finally:
@@ -89,10 +100,11 @@ finally:
             cmd, env, _ = worker_call(
                 case, CODEX_BIN=str(cli), AIW_STATE=str(case / 'state'),
                 WATCHDOG_MODE=mode,
+                TIMEOUT_TRIGGER=str(case / 'timeout-trigger'),
                 EXECUTOR_PID=str(executor_pid), WATCHDOG_PID=str(watchdog_pid),
                 EXECUTOR_RELEASE=str(release), WATCHDOG_REAPED=str(reaped))
             cmd[2] = 'codex'
-            cmd[4] = '1' if mode == 'timeout' else '120'
+            cmd[4] = '120'
             cmd += ['--no-fallback', '--no-findings']
             with (case / 'log').open('w+') as log:
                 proc = subprocess.Popen(
@@ -108,6 +120,8 @@ finally:
                         proc.kill()
                         wait_until(lambda: exited(int(executor_pid.read_text())),
                                    'aiw SIGKILL 后执行方仍存活', timeout=30)
+                    elif mode == 'timeout':
+                        (case / 'timeout-trigger').touch()
                     elif mode == 'interrupted':
                         proc.send_signal(signal.SIGTERM)
                     elif mode in ('normal', 'failed'):
