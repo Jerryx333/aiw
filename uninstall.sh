@@ -66,7 +66,7 @@ if dry_run:
 else:
     result = subprocess.run([sys.executable, '-I', '-B', str(repo / 'push_guard.py'), 'uninstall'])
     if result.returncode:
-        sys.exit('✗ 推送检查卸载未全部完成，请处理上面的提示后重跑。')
+        print('↑ 推送检查卸载未全部完成，处理上面的提示后可运行 aiw push-guard uninstall 重试。', file=sys.stderr)
 
 
 def backup(path):

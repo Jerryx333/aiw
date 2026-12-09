@@ -59,7 +59,9 @@ def check_push(remote, payload):
             git(repo, "cat-file", "-e", local)
             continue
         tip = tip.stdout.strip()
-        args = ["rev-list", "--topo-order", tip, "--not", f"--remotes={remote}"]
+        # 按 URL 直接推送时 remote 不是已配置的远端名，退回排除所有远端已有的提交。
+        known = git(repo, "config", "--get", f"remote.{remote}.url", check=False).returncode == 0
+        args = ["rev-list", "--topo-order", tip, "--not", f"--remotes={remote}" if known else "--remotes"]
         if base:
             args.append(base)
         outgoing = git(repo, *args).stdout.splitlines()
@@ -159,7 +161,10 @@ def change_hook(repo, action):
     ensure_untracked(repo, hook)
     hook.parent.mkdir(parents=True, exist_ok=True)
     lock = hook.with_name(".aiw-push-guard.lock")
-    lock.mkdir()
+    try:
+        lock.mkdir()
+    except FileExistsError:
+        raise ValueError(f"锁目录 {lock} 已存在：确认没有别的安装在跑后删除它再重试") from None
     try:
         return update_hook(hook, action)
     finally:
@@ -184,7 +189,8 @@ def update_hook(hook, action):
     if hook.is_dir():
         raise ValueError(f"{hook} 是目录")
     # 固定使用安装时解析出的 aiw 绝对路径，钩子不依赖 ~/.claude 下的链接。
-    command = shlex.join([sys.executable, str(HERE / "push_guard.py"), "--hook"])
+    # 解释器走 PATH，Homebrew 升级 Python 换路径后钩子仍可用。
+    command = shlex.join(["/usr/bin/env", "python3", str(HERE / "push_guard.py"), "--hook"])
     body = b"#!/bin/sh\n" + MARKER + f'exec {command} "$0" "$@"\n'.encode()
     moved = False
     with tempfile.NamedTemporaryFile(dir=hook.parent, delete=False) as stream:
