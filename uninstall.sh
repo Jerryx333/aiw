@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -58,6 +59,14 @@ for path in paths:
         bad.append(f'{path}（{exc}）')
 if bad:
     sys.exit('✗ 以下文件 JSON 语法或结构不合法，没有做任何改动。修好后重跑：\n  ' + '\n  '.join(bad))
+
+
+if dry_run:
+    print('· 预览：卸载默认仓库的 aiw pre-push 钩子，并恢复原钩子。')
+else:
+    result = subprocess.run([sys.executable, '-I', '-B', str(repo / 'push_guard.py'), 'uninstall'])
+    if result.returncode:
+        sys.exit('✗ 推送检查卸载未全部完成，请处理上面的提示后重跑。')
 
 
 def backup(path):

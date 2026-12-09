@@ -227,4 +227,6 @@ Installation backs up and replaces any existing ccstatusline configuration; `--a
 
 [Usage guide](docs/guide.md) (installation, how it works, customization) · [Best practices](docs/best-practices.md) · [Reference manual](docs/reference.zh-CN.md) (Chinese; all commands and rules) · [Contribution guide](CONTRIBUTING.md)
 
+New commits in aiw, agent-use, aiw-board, and agent-use-adapters must use `Jerry <atxiesz@gmail.com>` as both author and committer, with UTC (`+0000`) for both dates. Run `aiw push-guard install` to enable the check in the default local repositories.
+
 Submit changes through a PR; run `python3 tests/test_harness.py` and `python3 tests/mutation_check.py` first. License: [Apache-2.0](LICENSE).

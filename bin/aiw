@@ -17,6 +17,7 @@
 #   aiw errand <子命令> ...  跑腿专线（云端真实执行，需用户弹窗确认）
 #   aiw enable <seat|provider:model>  用户确认仍免费后恢复单条停用记录
 #   aiw freecheck [--install|--uninstall]  免费检查 / 每日 09:30 定时任务
+#   aiw push-guard install|status|uninstall [仓库目录...]  管理推送前身份与时区检查
 #   aiw doctor [--fingerprint] 检查各座位 CLI 安装/版本/熔断
 #   aiw panel <workdir> [timeout_s] <prompt_file> [seat ...] [--attach 文件 ...] [--free]   同时问几家，收齐独立意见
 #   aiw map <workdir> [timeout_s] <prompt_file> <文件 ...> [--seat 座位] [--jobs N]   逐文件并行派单
@@ -86,6 +87,7 @@ case "$cmd" in
     ;;
   freecheck) shift; exec "$PY" "${H}/freecheck.py" "$@" ;;
   enable)   shift; exec "$PY" "${H}/ai_worker.py" enable "$@" ;;
+  push-guard) shift; exec "$PY" -I -B "${H}/push_guard.py" "$@" ;;
   doctor)   shift; exec "$PY" "${H}/ai_worker.py" doctor "$@" ;;
   handoff)  shift; exec "$PY" "${H}/handoff.py" "$@" ;;
   route)    shift; exec "$PY" "${H}/route.py" "$@" ;;

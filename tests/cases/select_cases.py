@@ -149,7 +149,7 @@ def selection_real_repo_unknown_file():
     unknown = select_cases.select_from_repo(root, ["foo.toml"], modules)
     check(unknown.fallback is not None, f"未知文件须退回全量：{unknown}")
     uninstall = select_cases.select_from_repo(root, ["uninstall.sh"], modules)
-    check("install_doctor" in uninstall.reasons and not uninstall.fallback, str(uninstall))
+    check({"install_doctor", "push_guard"} <= uninstall.reasons.keys() and not uninstall.fallback, str(uninstall))
     own = select_cases.select_from_repo(root, ["tokens.py"], modules)
     check("select_cases" not in own.reasons and "weekly_tokens" in own.reasons, own.reasons)
 

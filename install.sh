@@ -367,6 +367,9 @@ if [ "$WITH_AGENT_USE" = 1 ]; then
     fi
   fi
 fi
+if [ "$MINIMAL" != 1 ]; then
+  "${H}/bin/aiw" push-guard install || echo "↑ 推送检查安装未全部完成，可运行 aiw push-guard install 重试。" >&2
+fi
 # 6. 体检（失败不中断安装）
 echo
 "${H}/bin/aiw" doctor || echo "↑ 有座位没装好或未在 PATH，装好后再跑 aiw doctor。"
