@@ -46,7 +46,7 @@ def codex_tokens_rollout():
         result, row = token_worker(t, f'session id: {sid}\n')
         check(row['kind'].startswith('skipped_') and row['rc'] is None and 'tokens' not in row and 'tokens_null_reason' not in row, str(row))
         # Failed actual attempts also retain rollout measurements.
-        script = "import ai_worker as w; w.run_seat=lambda *a: dict(out='', err='session id: " + sid + "\\n', kind='other', rc=7, secs=0); raise SystemExit(w.main())"
+        script = "import ai_worker as w; w.run_seat=lambda *a, **kw: dict(out='', err='session id: " + sid + "\\n', kind='other', rc=7, secs=0); raise SystemExit(w.main())"
         (t / 'state/disabled.json').unlink()
         result, row = token_worker(t, '', script=script)
         check(row['rc'] == 7 and row['tokens'] == expected, str(row))
@@ -106,7 +106,7 @@ def codex_tokens_fallback():
             path.chmod(0o600)
         path.write_text('{"type":"event_msg","payload":{"type":"token_count","info":null}}\n')
         # Inject at run_seat, after configuration/state parsing, so only token parsing raises.
-        script = "import ai_worker as w; original=w.run_seat\ndef run(*a):\n r=original(*a); w.json.loads=lambda *a, **k: (_ for _ in ()).throw(RuntimeError('test')); return r\nw.run_seat=run\nraise SystemExit(w.main())"
+        script = "import ai_worker as w; original=w.run_seat\ndef run(*a, **kw):\n r=original(*a, **kw); w.json.loads=lambda *a, **k: (_ for _ in ()).throw(RuntimeError('test')); return r\nw.run_seat=run\nraise SystemExit(w.main())"
         result, row = token_worker(t, stderr, script=script)
         check(result.returncode == 0 and row['rc'] == 0 and row['tokens'] is None and row['tokens_null_reason'] == 'error', str(row) + result.stderr)
 

@@ -367,6 +367,14 @@ def popen(*a, **kw):
         os.kill(os.getpid(), signal.SIGTERM)
     return p
 w.subprocess.Popen = popen
+original_wait = w.ProcessOutput.wait
+def wait(self, timeout, activity, started):
+    output_ready(self.process)
+    # The real wait expires after the fake CLI has made its output available.
+    if mode == 'timeout':
+        return original_wait(self, .05, activity, time.monotonic())
+    return original_wait(self, timeout, activity, started)
+w.ProcessOutput.wait = wait
 original_killpg = w.os.killpg
 sent = False
 def killpg(*a):
