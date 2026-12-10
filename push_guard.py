@@ -8,9 +8,11 @@ import subprocess
 import sys
 import tempfile
 
-HERE = Path(__file__).resolve().parent
+SCRIPT = Path(__file__).resolve()
+HERE = SCRIPT.parent
 IDENTITY = "Jerry <atxiesz@gmail.com>"
 MARKER = b"# aiw: push-guard\n"
+COPY = "aiw-push-guard.py"
 BACKUP = "pre-push.before-aiw-push-guard"
 
 
@@ -25,17 +27,7 @@ def zero(oid):
     return not oid.strip("0")
 
 
-def repair(name, email, base=None):
-    config = shlex.join(["git", "-c", f"user.name={name}", "-c", f"user.email={email}"])
-    amend = 'commit --amend --no-edit --allow-empty --reset-author --date="@$(git log -1 --format=%at)"'
-    if base is None:
-        return f"TZ=UTC {config} {amend}"
-    return (f"TZ=UTC {config} -c rebase.updateRefs=false rebase --rebase-merges --force-rebase "
-            f"--exec {shlex.quote('git ' + amend)} {base}")
-
-
-def check_push(remote, payload):
-    repo = Path.cwd()
+def expected_identity(repo):
     config = git(repo, "config", "--local", "--get", "aiw.pushIdentity", check=False)
     if config.returncode not in (0, 1):
         raise RuntimeError("读取 aiw.pushIdentity 失败")
@@ -43,7 +35,89 @@ def check_push(remote, payload):
     match = re.fullmatch(r"([^<>\r\n]+) <([^<>\s]+)>", expected)
     if not match:
         raise ValueError("aiw.pushIdentity 应为 Name <email>")
-    name, email = match.groups()
+    return expected, *match.groups()
+
+
+def outgoing_commits(repo, tip, remote, remote_tip=None):
+    exclusion = f"--remotes={remote}" if remote else "--remotes"
+    args = ["rev-list", "--topo-order", "--reverse", tip, "--not", exclusion]
+    if remote_tip is not None:
+        args.append(remote_tip)
+    return git(repo, *args).stdout.splitlines()
+
+
+def commit_object(repo, *args, data=None):
+    return subprocess.run(
+        ["git", "--no-replace-objects", *args], cwd=repo, input=data,
+        check=True, capture_output=True,
+    ).stdout
+
+
+def rewrite_commit(raw, expected, rewritten):
+    headers, separator, message = raw.partition(b"\n\n")
+    updated = []
+    signature = False
+    changed = False
+    for line in headers.split(b"\n"):
+        if not line.startswith(b" "):
+            signature = line.startswith((b"gpgsig ", b"gpgsig-sha256 "))
+        if signature:
+            continue
+        field, _, value = line.partition(b" ")
+        replacement = line
+        if field in (b"author", b"committer"):
+            _, timestamp, _ = value.rsplit(b" ", 2)
+            replacement = b" ".join((field, expected, timestamp, b"+0000"))
+        elif field == b"parent" and value in rewritten:
+            replacement = b"parent " + rewritten[value]
+        changed |= replacement != line
+        updated.append(replacement)
+    return b"\n".join(updated) + separator + message if changed else raw
+
+
+def fix(repo, remote, dry_run):
+    branch = git(repo, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+    if not branch.startswith("refs/heads/"):
+        raise ValueError("HEAD 已分离，请先检出要修正的本地分支")
+    old = git(repo, "rev-parse", "--verify", branch).stdout.strip()
+    if remote is None:
+        remote = git(repo, "for-each-ref", "--format=%(upstream:remotename)", branch).stdout.strip() or "origin"
+    expected, _, _ = expected_identity(repo)
+    rewritten = {}
+    for oid in outgoing_commits(repo, old, remote):
+        raw = commit_object(repo, "cat-file", "commit", oid)
+        updated = rewrite_commit(raw, expected.encode(), rewritten)
+        if updated == raw:
+            continue
+        args = ["hash-object", "-t", "commit", "--stdin"]
+        if not dry_run:
+            args.append("-w")
+        rewritten[oid.encode()] = commit_object(repo, *args, data=updated).strip()
+        if dry_run:
+            print(oid)
+    if dry_run:
+        return 0
+    new = rewritten.get(old.encode())
+    if new is not None:
+        if git(repo, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip() != branch:
+            raise ValueError("当前检出的分支已变化，请重新执行")
+        git(repo, "update-ref", "--no-deref", "-m", "aiw push-guard fix", branch, new.decode(), old)
+    print(f"修正 {len(rewritten)} 个提交，旧 HEAD 为 {old}（可用 git reset --hard {old} 或 reflog 撤回）")
+    refs = git(repo, "for-each-ref", "--format=%(refname) %(objectname) %(*objectname)",
+               "refs/heads", "refs/tags").stdout
+    for entry in refs.splitlines():
+        ref, oid, peeled = entry.split(" ", 2)
+        if ref != branch and (oid.encode() in rewritten or peeled.encode() in rewritten):
+            print(f"提醒：{ref} 仍指向修正前的提交")
+    return 0
+
+
+def check_push(remote, payload):
+    repo = Path.cwd()
+    expected, name, email = expected_identity(repo)
+    # URL 推送沿用原有口径，排除所有已知远端的跟踪分支。提示命令不回显 URL。
+    known = git(repo, "config", "--get", f"remote.{remote}.url", check=False).returncode == 0
+    remote_name = remote if known else ""
     updates = []
     commits = {}
     for line in payload.decode().splitlines():
@@ -59,13 +133,8 @@ def check_push(remote, payload):
             git(repo, "cat-file", "-e", local)
             continue
         tip = tip.stdout.strip()
-        # 按 URL 直接推送时 remote 不是已配置的远端名，退回排除所有远端已有的提交。
-        known = git(repo, "config", "--get", f"remote.{remote}.url", check=False).returncode == 0
-        args = ["rev-list", "--topo-order", tip, "--not", f"--remotes={remote}" if known else "--remotes"]
-        if base:
-            args.append(base)
-        outgoing = git(repo, *args).stdout.splitlines()
-        updates.append((local_ref, tip, base, outgoing))
+        outgoing = outgoing_commits(repo, tip, remote_name, base)
+        updates.append((local_ref, outgoing))
         for oid in outgoing:
             commits.setdefault(oid, False)
     for oid in commits:
@@ -85,22 +154,14 @@ def check_push(remote, payload):
             print(f"✗ {short} {title} | " + "、".join(wrong), file=sys.stderr)
     if not any(commits.values()):
         return 0
-    head = git(repo, "rev-parse", "--verify", "HEAD", check=False).stdout.strip()
-    for ref, tip, base, outgoing in updates:
+    branch = git(repo, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+    command = shlex.join(["/usr/bin/env", "python3", str(SCRIPT), "fix", "--remote", remote_name])
+    for ref, outgoing in updates:
         if not any(commits[oid] for oid in outgoing):
             continue
-        if len(commits) == 1 and tip == head:
-            print(repair(name, email), file=sys.stderr)
-            break
-        if tip != head:
+        if ref != branch:
             print(f"请先切换到 {ref} 对应的本地分支，再执行：", file=sys.stderr)
-        parents = [git(repo, "show", "-s", "--no-notes", "--no-show-signature", "--format=%P", oid).stdout.split()
-                   for oid in outgoing]
-        if any(not items for items in parents):
-            base = "--root"
-        elif base is None:
-            base = parents[-1][0]
-        print(repair(name, email, base), file=sys.stderr)
+        print(command, file=sys.stderr)
     print(f"以后可在仓库中运行 {shlex.join(['git', 'config', 'user.name', name])} 和 "
           f"{shlex.join(['git', 'config', 'user.email', email])}，提交时使用 TZ=UTC。", file=sys.stderr)
     return 1
@@ -150,10 +211,26 @@ def ensure_untracked(repo, hook):
                 raise ValueError("钩子目录含受 Git 管理的文件，请手动接入 pre-push")
 
 
+def wrapper_body(hook):
+    command = shlex.join(["/usr/bin/env", "python3", str(hook.with_name(COPY)), "--hook"])
+    return b"#!/bin/sh\n" + MARKER + f'exec {command} "$0" "$@"\n'.encode()
+
+
+def hook_status(hook):
+    if not managed(hook) or not os.access(hook, os.X_OK):
+        return "未安装"
+    script = hook.with_name(COPY)
+    if (hook.read_bytes() != wrapper_body(hook) or script.is_symlink()
+            or not script.is_file() or not os.access(script, os.X_OK)
+            or script.read_bytes() != SCRIPT.read_bytes()):
+        return "副本过期，请重新运行 aiw push-guard install"
+    return "已安装"
+
+
 def change_hook(repo, action):
     hook = hook_path(repo)
     if action == "status":
-        return managed(hook) and os.access(hook, os.X_OK)
+        return hook_status(hook)
     if action == "uninstall" and not hook.parent.is_dir():
         return True
     if action == "uninstall" and not os.path.lexists(hook) and not os.path.lexists(hook.with_name(BACKUP)):
@@ -183,21 +260,33 @@ def update_hook(hook, action):
             previous.replace(hook)
         else:
             hook.unlink()
+        hook.with_name(COPY).unlink(missing_ok=True)
         return True
     if not installed and os.path.lexists(previous):
         raise ValueError(f"原钩子备份已存在，请手动核对 {previous}")
     if hook.is_dir():
         raise ValueError(f"{hook} 是目录")
-    # 固定使用安装时解析出的 aiw 绝对路径，钩子不依赖 ~/.claude 下的链接。
-    # 解释器走 PATH，Homebrew 升级 Python 换路径后钩子仍可用。
-    command = shlex.join(["/usr/bin/env", "python3", str(HERE / "push_guard.py"), "--hook"])
-    body = b"#!/bin/sh\n" + MARKER + f'exec {command} "$0" "$@"\n'.encode()
+    script = hook.with_name(COPY)
+    if not installed and os.path.lexists(script):
+        raise ValueError(f"发现同名钩子脚本 {script}，请手动核对")
+    if hook_status(hook) == "已安装":
+        return True
     moved = False
+    copied = False
     with tempfile.NamedTemporaryFile(dir=hook.parent, delete=False) as stream:
         staged = Path(stream.name)
     try:
-        staged.write_bytes(body)
+        staged.write_bytes(wrapper_body(hook))
         staged.chmod(0o755)
+        with tempfile.NamedTemporaryFile(dir=hook.parent, delete=False) as stream:
+            staged_script = Path(stream.name)
+        try:
+            staged_script.write_bytes(SCRIPT.read_bytes())
+            staged_script.chmod(0o755)
+            staged_script.replace(script)
+            copied = True
+        finally:
+            staged_script.unlink(missing_ok=True)
         if not installed and os.path.lexists(hook):
             hook.rename(previous)
             moved = True
@@ -205,6 +294,8 @@ def update_hook(hook, action):
     except OSError:
         if moved:
             previous.rename(hook)
+        if copied and not installed:
+            script.unlink()
         raise
     finally:
         staged.unlink(missing_ok=True)
@@ -212,18 +303,18 @@ def update_hook(hook, action):
 
 
 def doctor_line():
-    missing = []
+    problems = []
     for repo in default_repos():
         if not repo.exists() or (repo == HERE and not (repo / ".git").exists()):
             continue
         try:
-            if change_hook(repo, "status"):
-                continue
+            status = change_hook(repo, "status")
         except (OSError, ValueError, subprocess.CalledProcessError):
-            pass
-        missing.append(repo.name)
-    if missing:
-        return "  ✗ pre-push 身份检查缺失（" + "、".join(missing) + "），运行 aiw push-guard install"
+            status = "未安装"
+        if status != "已安装":
+            problems.append(f"{repo.name} {status}")
+    if problems:
+        return "  ✗ pre-push 身份检查（" + "、".join(problems) + "），运行 aiw push-guard install"
     return "  ✓ 默认仓库已安装 pre-push 身份检查"
 
 
@@ -232,9 +323,15 @@ def main(argv):
         if argv[:1] == ["--hook"]:
             return run_hook(*argv[1:])
         parser = argparse.ArgumentParser(prog="aiw push-guard", description="管理 pre-push 身份与时区检查")
-        parser.add_argument("action", choices=("install", "status", "uninstall"))
-        parser.add_argument("repos", nargs="*", type=Path, metavar="仓库")
+        commands = parser.add_subparsers(dest="action", required=True)
+        for action in ("install", "status", "uninstall"):
+            commands.add_parser(action).add_argument("repos", nargs="*", type=Path, metavar="仓库")
+        fix_parser = commands.add_parser("fix", help="修正当前分支待推送的提交")
+        fix_parser.add_argument("--remote", metavar="远端")
+        fix_parser.add_argument("--dry-run", action="store_true")
         args = parser.parse_args(argv)
+        if args.action == "fix":
+            return fix(Path.cwd(), args.remote, args.dry_run)
         success = True
         for repo in args.repos or default_repos():
             repo = repo.expanduser().resolve()
@@ -250,8 +347,12 @@ def main(argv):
                 print(f"✗ {repo}：{exc}", file=sys.stderr)
                 success = False
                 continue
-            labels = {"install": "已安装", "status": "已安装", "uninstall": "已卸载"}
-            print(f"✓ {repo}：{labels[args.action]}" if ok else f"✗ {repo}：未安装")
+            if args.action == "status":
+                label = ok
+                ok = label == "已安装"
+            else:
+                label = "已安装" if args.action == "install" else "已卸载"
+            print(f"{'✓' if ok else '✗'} {repo}：{label}")
             success &= ok
         return 0 if success else 1
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:

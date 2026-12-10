@@ -227,6 +227,6 @@ cd aiw-board
 
 [使用指南](docs/guide.zh-CN.md)（安装细节、工作原理、定制） · [最佳实践](docs/best-practices.zh-CN.md) · [参考手册](docs/reference.zh-CN.md)（全部命令与细则） · [贡献指南](CONTRIBUTING.zh-CN.md)
 
-aiw、agent-use、aiw-board 和 agent-use-adapters 的新提交须使用 `Jerry <atxiesz@gmail.com>` 作为作者和提交者，两处时间都须使用 UTC（`+0000`）。运行 `aiw push-guard install` 为本机默认仓库安装推送检查。
+aiw、agent-use、aiw-board 和 agent-use-adapters 的新提交须使用 `Jerry <atxiesz@gmail.com>` 作为作者和提交者，两处时间都须使用 UTC（`+0000`）。运行 `aiw push-guard install` 为本机默认仓库安装推送检查。在受影响的分支运行 `aiw push-guard fix` 可修正待推送的提交。
 
 改动走 PR，提交前运行 `python3 tests/test_harness.py` 和 `python3 tests/mutation_check.py`。许可证：[Apache-2.0](LICENSE)。
