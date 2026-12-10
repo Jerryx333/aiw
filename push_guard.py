@@ -75,13 +75,22 @@ def rewrite_commit(raw, expected, rewritten):
     return b"\n".join(updated) + separator + message if changed else raw
 
 
-def fix(repo, remote, dry_run):
+def fix(repo, remote, dry_run, all_history=False):
     branch = git(repo, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
     if not branch.startswith("refs/heads/"):
         raise ValueError("HEAD 已分离，请先检出要修正的本地分支")
     old = git(repo, "rev-parse", "--verify", branch).stdout.strip()
     if remote is None:
-        remote = git(repo, "for-each-ref", "--format=%(upstream:remotename)", branch).stdout.strip() or "origin"
+        remote = git(repo, "for-each-ref", "--format=%(upstream:remotename)", branch).stdout.strip()
+        if remote in ("", "."):
+            remote = "origin"
+    # 远端名错或没有跟踪引用时 --remotes 匹配不到任何提交，会把整条历史当成待修正，必须先拦下。
+    if remote and remote not in git(repo, "remote").stdout.split():
+        raise ValueError(f"没有名为 {remote} 的远端")
+    pattern = f"refs/remotes/{remote}/" if remote else "refs/remotes/"
+    if not all_history and not git(repo, "for-each-ref", "--count=1", pattern).stdout.strip():
+        raise ValueError(f"{pattern} 下没有跟踪引用：先 git fetch {remote}；"
+                         "确认是第一次推送、要修正整条历史时加 --all")
     expected, _, _ = expected_identity(repo)
     rewritten = {}
     for oid in outgoing_commits(repo, old, remote):
@@ -155,12 +164,19 @@ def check_push(remote, payload):
     if not any(commits.values()):
         return 0
     branch = git(repo, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
-    command = shlex.join(["/usr/bin/env", "python3", str(SCRIPT), "fix", "--remote", remote_name])
+    command = ["/usr/bin/env", "python3", str(SCRIPT), "fix", "--remote", remote_name]
+    # 第一次推送时没有跟踪引用，钩子检查的就是整条历史，提示照同一口径带 --all。
+    pattern = f"refs/remotes/{remote_name}/" if remote_name else "refs/remotes/"
+    if not git(repo, "for-each-ref", "--count=1", pattern).stdout.strip():
+        command.append("--all")
+    command = shlex.join(command)
     for ref, outgoing in updates:
         if not any(commits[oid] for oid in outgoing):
             continue
-        if ref != branch:
+        if ref.startswith("refs/heads/") and ref != branch:
             print(f"请先切换到 {ref} 对应的本地分支，再执行：", file=sys.stderr)
+        elif not ref.startswith("refs/heads/") and ref != "HEAD":
+            print(f"{ref} 不是分支，请检出指向这些提交的本地分支后执行：", file=sys.stderr)
         print(command, file=sys.stderr)
     print(f"以后可在仓库中运行 {shlex.join(['git', 'config', 'user.name', name])} 和 "
           f"{shlex.join(['git', 'config', 'user.email', email])}，提交时使用 TZ=UTC。", file=sys.stderr)
@@ -234,6 +250,7 @@ def change_hook(repo, action):
     if action == "uninstall" and not hook.parent.is_dir():
         return True
     if action == "uninstall" and not os.path.lexists(hook) and not os.path.lexists(hook.with_name(BACKUP)):
+        hook.with_name(COPY).unlink(missing_ok=True)  # 只剩孤立副本时一并清掉，免得之后 install 拒装。
         return True
     ensure_untracked(repo, hook)
     hook.parent.mkdir(parents=True, exist_ok=True)
@@ -329,9 +346,10 @@ def main(argv):
         fix_parser = commands.add_parser("fix", help="修正当前分支待推送的提交")
         fix_parser.add_argument("--remote", metavar="远端")
         fix_parser.add_argument("--dry-run", action="store_true")
+        fix_parser.add_argument("--all", action="store_true", help="远端还没有跟踪引用（第一次推送）时修正整条历史")
         args = parser.parse_args(argv)
         if args.action == "fix":
-            return fix(Path.cwd(), args.remote, args.dry_run)
+            return fix(Path.cwd(), args.remote, args.dry_run, args.all)
         success = True
         for repo in args.repos or default_repos():
             repo = repo.expanduser().resolve()

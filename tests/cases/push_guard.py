@@ -107,7 +107,8 @@ def push_guard_merge():
             rejected = git("push", "origin", "main", fail=True)
             check(" merge | " in rejected.stderr, rejected.stderr)
             command = correction(rejected, run)
-            check(command.endswith(" fix --remote origin"), command)
+            wanted = " fix --remote origin" if shared else " fix --remote origin --all"
+            check(command.endswith(wanted), "第一次推送的提示应带 --all，否则不带：" + command)
             check(len(git("log", "-1", "--format=%P").stdout.split()) == 2, "合并拓扑丢失")
             check(git("rev-parse", "HEAD").stdout != old_merge, "合并提交没有修正")
             git("push", "origin", "main")
@@ -175,6 +176,7 @@ def push_guard_commit_bytes():
     with fixture() as (local, _, git, guard, _):
         git("commit", "-qm", "base", "--allow-empty")
         base = git("rev-parse", "HEAD").stdout.strip()
+        git("push", "-q", "origin", "main")
         tree = git("rev-parse", "HEAD^{tree}").stdout.strip()
         env = dict(os.environ, HOME=str(local.parents[2]), GIT_CONFIG_NOSYSTEM="1")
 
@@ -295,7 +297,26 @@ def push_guard_doctor():
         check(removed.returncode == 0 and not hook.exists(), removed.stdout + removed.stderr)
 
 
+def push_guard_fix_remote_checks():
+    with fixture() as (local, _, git, guard, _):
+        git("commit", "-qm", "base", "--allow-empty")
+        base = git("rev-parse", "HEAD").stdout.strip()
+        git("push", "-q", "origin", "main")
+        git("commit", "-qm", "bad", "--allow-empty", TZ="Asia/Jakarta")
+        check("没有名为 orign 的远端" in guard("fix", "--remote", "orign", fail=True).stderr, "远端名写错应报错")
+        git("branch", "-q", "other", base)
+        git("branch", "-q", "--set-upstream-to=other")
+        guard("fix")  # upstream 是本地分支时退回 origin，只改远端没有的提交
+        check(git("rev-parse", "HEAD^").stdout.strip() == base, "远端已有的提交被改写")
+        check(git("log", "-1", "--format=%ai").stdout.strip().endswith("+0000"), "未修正时区")
+    with fixture() as (local, _, git, guard, _):
+        git("commit", "-qm", "first", "--allow-empty", TZ="Asia/Jakarta")
+        check("--all" in guard("fix", fail=True).stderr, "没有跟踪引用时应要求 --all")
+        guard("fix", "--all")
+        check(git("log", "-1", "--format=%ai").stdout.strip().endswith("+0000"), "--all 未修正")
+
+
 CASES = {case.__name__: case for case in (
     push_guard_single_and_history, push_guard_identities, push_guard_merge,
-    push_guard_new_branch, push_guard_commit_bytes, push_guard_install, push_guard_doctor,
+    push_guard_new_branch, push_guard_commit_bytes, push_guard_fix_remote_checks, push_guard_install, push_guard_doctor,
 )}
