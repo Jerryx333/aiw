@@ -189,7 +189,7 @@ assert w.substitute_limits() == {'workbuddy': 1}
 w.breaker_open = lambda s: None
 w.ledger = lambda r: None
 w.trip = lambda *a: None
-def run(s, *args):
+def run(s, *args, **kwargs):
     if s == 'qoder':
         return dict(kind='quota', rc=1, secs=0, err='', out='')
     raise RuntimeError('fake failure')
@@ -333,7 +333,8 @@ def test_state_contract():
             check(path.exists(), "worker 未及时创建 inflight")
             row = json.loads(path.read_text())
             fields = {'pid', 'host', 'session', 'claude_pid', 'seat', 'actual', 'model', 'workdir',
-                      'prompt', 'ro', 'timeout', 'started', 'panel', 'nested'}
+                      'prompt', 'ro', 'timeout', 'started', 'panel', 'nested',
+                      'command', 'pick_dir', 'launchedAt', 'run_dir'}
             check(fields == row.keys(), f'inflight 字段缺失: {row}')
             check(row['seat'] == row['actual'] == 'qoder' and row['session'] == 'board-session', '座位/会话错误')
             check(row['timeout'] == 10 and dt.datetime.fromisoformat(row['started']).tzinfo is not None, '时间格式错误')

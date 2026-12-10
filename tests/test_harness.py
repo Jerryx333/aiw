@@ -32,6 +32,7 @@ CASE_MODULES = (
     "forward",
     "workspace",
     "worker",
+    "idle_timeout",
     "worker_2",
     "worktree_gc",
     "route_panel_map",

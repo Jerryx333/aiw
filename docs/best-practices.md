@@ -19,6 +19,14 @@ Narrow the search with `rg -l` or `rg -n`. Read directly when there are at most 
 
 Role selection and execution fallback are separate: select the first available seat, then use configured fallback only for supported failure categories. Split timed-out tasks instead of retrying with another model; rework an inadequate response only once. Run one write job per directory; parallel writes need separate git worktrees. Check capabilities with `aiw doctor`: Claude read-only seats cannot run commands, so the main session must save and attach needed diffs/test results.
 
+The timeout in seconds (`T`) is optional. The seat’s positive-integer `default_timeout` takes precedence and can be overridden in `seats.local.json`. Without a seat override, write uses 2400, review 1800, draft 1200, and a named seat 1800. The worker warns after T seconds of inactivity, stops after 2T seconds of inactivity, and stops at 4T of counted runtime even while active. A timeout exits with 124, preserves partial output, and records `timeout_reason` (`idle`, `total`, or `human`) and the effective `timeout_s` in the ledger.
+
+aiw detects `chrome-use session handoff` (including `npx chrome-use`) in the worker’s process group and descendants. While waiting for a person, it pauses the inactivity and 4T runtime clocks and starts a fresh inactivity window afterward. Each wait triggers one notice, with Discord delivery when configured and a native notification on macOS. The limit is 2700 seconds per wait, configurable per seat with a positive integer `human_wait_timeout`. Exceeding it preserves partial output, exits with 124, and records `timeout_reason=human`. Add custom regular expressions through the top-level `human_wait_patterns` list in `seats.local.json`.
+
+### Browser tasks
+
+Reuse a signed-in browser profile or connect to an already signed-in browser to avoid repeated QR sign-ins. Ask the worker to check sign-in first and fail immediately if signed out, naming the site that needs sign-in. Give each dispatch one stage of the workflow. For a QR scan or verification step that needs a person, use `chrome-use session handoff --wait --note "Complete the browser verification"` to wait for them to return control.
+
 ## Write a complete task
 
 Copy this skeleton into `task.txt`, fill it out, then assign:
@@ -45,7 +53,7 @@ Verification: python3 tests/test_harness.py readme_bilingual_headings
 Expect exit 0. The main session also checks every behavior against source and scope with git diff.
 Delivery: changed files, commands run and results; label anything not verified as unverified.
 TASK
-AIW_MAIN=claude aiw write . 1200 /tmp/aiw-doc-task.txt
+AIW_MAIN=claude aiw write . /tmp/aiw-doc-task.txt
 ```
 
 For rules or field meanings, include original text and `path:line`, not just a paraphrase. If the two disagree, follow the original and report the discrepancy. Workspace agent_use seats can read the repository; non-workspace text seats do not automatically read it; provide material with `--attach`. Check sensitive content before sending: file checks cannot detect every key in the text.
@@ -64,9 +72,9 @@ For rules or field meanings, include original text and `path:line`, not just a p
 Write your judgment and evidence in `prior.md`, and the question/context in `question.txt`, then run:
 
 ```bash
-aiw panel . 600 question.txt --prior prior.md
+aiw panel . question.txt --prior prior.md
 # For a Codex main session:
-AIW_MAIN=codex aiw panel . 600 question.txt --prior prior.md
+AIW_MAIN=codex aiw panel . question.txt --prior prior.md
 ```
 
 `--prior` is archived and shown only to the main session; seats do not receive it. Mark each opinion accept / reject / defer with reasons. Agreement is not evidence; do not vote. Panels never substitute for missing seats and require at least two successful responses with output. Default lists exclude the main session and unavailable seats; fewer than two means no dispatch. The recommended configuration may also be insufficient while its optional text seat is disabled.
@@ -136,7 +144,7 @@ For the small feature “explain archives after the first README assignment”:
    git diff -- README.zh-CN.md README.md > .tmp-baseline/doc-diff.txt
    python3 tests/test_harness.py readme_bilingual_headings > .tmp-baseline/doc-test.txt 2>&1
    printf '%s\n' 'Review the first-assignment explanations against ai_worker.py: stdout/stderr and archives. Cite evidence for each finding. Do not edit files. Diff and test results are attached.' > /tmp/aiw-doc-review.txt
-   aiw review . 900 /tmp/aiw-doc-review.txt --ro --attach .tmp-baseline/doc-diff.txt --attach .tmp-baseline/doc-test.txt
+   aiw review . /tmp/aiw-doc-review.txt --ro --attach .tmp-baseline/doc-diff.txt --attach .tmp-baseline/doc-test.txt
    ```
 
    Keep attachments inside the workdir: out-of-tree files are rejected. Here `.tmp-baseline/` is already ignored by aiw's Git configuration.

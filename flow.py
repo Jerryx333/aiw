@@ -311,7 +311,9 @@ class Scheduler:
         self.events: queue.Queue = queue.Queue()
         self.workers = Workers()
         self.problems: list[str] = []
-        seats = _seats()["seats"]
+        config = _seats()
+        self.fallback = config["fallback"]
+        seats = config["seats"]
         self.limits = {name: cfg.get("max_concurrency") for name, cfg in seats.items()
                        if type(cfg.get("max_concurrency")) is int and cfg["max_concurrency"] >= 1}
 
@@ -417,7 +419,9 @@ class Scheduler:
             p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
             workers.active.add(p)
         self.events.put(("started", job))
-        limit = step.timeout * 2 + 120  # worker 自己限时；这里只防它卡死（含一次格式重交）
+        # 首次可走备用链；格式不合格时最多再跑一次固定座位。
+        attempts = 2 + (len(self.fallback.get(job.seat, [])) if step.fallback else 0)
+        limit = attempts * (4 * step.timeout + 30) + 120
         try:
             stdout, stderr = p.communicate(timeout=limit)
             rc = p.returncode

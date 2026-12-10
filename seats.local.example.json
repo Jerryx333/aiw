@@ -1,9 +1,12 @@
 {
+  "human_wait_patterns": [],
   "seats": {
     "local-workspace": {
       "kind": "agent_use",
       "provider": "your-workspace-provider",
       "workspace": true,
+      "default_timeout": 2400,
+      "human_wait_timeout": 2700,
       "max_concurrency": 1
     },
     "local-text": {

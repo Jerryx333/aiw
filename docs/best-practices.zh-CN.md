@@ -19,6 +19,14 @@
 
 角色候选与执行中的顶替是两步：先选首个可用座位，开跑后只按配置及失败类别决定是否顶替。超时要拆小，不换模型重跑；不合格的产出只返工一次。同一目录只跑一个写任务，并行写任务各用独立 git worktree。能力看 `aiw doctor`：Claude 只读座位不能运行命令，所需 diff 和测试输出由主会话先保存再附上。
 
+超时秒数 `T` 可省略，旧写法仍可显式填写。默认先用座位的 `default_timeout`（可在 `seats.local.json` 中覆盖，须为正整数秒），其次按角色取 write 2400、review 1800、draft 1200。点名座位缺省 1800。连续无动静到 T 提醒、到 2T 停止，累计运行到 4T 触发总上限。停止时保留已有产出，返回 124，并在账本记录 `timeout_reason`（`idle`、`total` 或 `human`）和实际使用的 `timeout_s`。
+
+aiw 会自动识别执行方进程组及子进程中的 `chrome-use session handoff`（包括 `npx chrome-use`）。等人期间暂停无动静和 4T 总时长计时，离开后从零计算无动静时间；每段等待提醒一次，配置了 Discord 则发送通知，macOS 也会尝试发系统通知。每段最多等 2700 秒，可用座位的正整数 `human_wait_timeout` 覆盖。超限保留产出，返回 124，`timeout_reason=human`。可在 `seats.local.json` 顶层用 `human_wait_patterns`（正则字符串列表）追加匹配规则。
+
+### 浏览器类任务
+
+复用已登录的浏览器资料目录，或连接已登录的浏览器，避免重复扫码。派单说明要求先检查登录态。未登录时立刻失败并说明需要登录哪个站点。一单只做一段流程，需要人工扫码或输入验证码时，用 `chrome-use session handoff --wait --note "请完成扫码或验证"` 等用户交回会话。
+
 ## 把任务单写完整
 
 可复制下面的骨架到 `task.txt`，填完再派：
@@ -45,7 +53,7 @@ cat > /tmp/aiw-doc-task.txt <<'TASK'
 应退出 0；主会话另对照源码核实每条行为，并用 git diff 检查范围。
 交付：列出改动文件、运行过的命令及结果，无法核实的说法标「未核实」。
 TASK
-AIW_MAIN=claude aiw write . 1200 /tmp/aiw-doc-task.txt
+AIW_MAIN=claude aiw write . /tmp/aiw-doc-task.txt
 ```
 
 涉及规则或数据字段时附原文和 `path:line`，不要只给转述。执行方发现原文与转述不一致，应按原文理解并回报。workspace agent_use 座位可自行读仓库；非 workspace 文本座位不会自动读仓库，用 `--attach` 带材料；发送前检查正文里的敏感数据，文件安全检查不会替你识别所有密钥。
@@ -64,9 +72,9 @@ AIW_MAIN=claude aiw write . 1200 /tmp/aiw-doc-task.txt
 先把自己的判断与依据写到 `prior.md`，问题与必要上下文写到 `question.txt`，再运行：
 
 ```bash
-aiw panel . 600 question.txt --prior prior.md
+aiw panel . question.txt --prior prior.md
 # Codex 主会话使用：
-AIW_MAIN=codex aiw panel . 600 question.txt --prior prior.md
+AIW_MAIN=codex aiw panel . question.txt --prior prior.md
 ```
 
 `--prior` 只归档并展示给主会话，不发给座位。每条意见都写下「接受 / 驳回 / 暂缓」及依据；模型一致不算证据，不按多数票。会诊不顶替，缺席就缺席；至少两家成功且有产出才成功。默认名单会排除主会话和不可用座位，不足两家不派单；推荐配置的可选文本座位未启用时，也可能不足两家。
@@ -136,7 +144,7 @@ aiw doctor
    git diff -- README.zh-CN.md README.md > .tmp-baseline/doc-diff.txt
    python3 tests/test_harness.py readme_bilingual_headings > .tmp-baseline/doc-test.txt 2>&1
    printf '%s\n' '只读评审 README 第一单说明：对照 ai_worker.py 核对 stdout/stderr 和归档行为。逐条给出证据，不修改文件。测试结果和 diff 见附件。' > /tmp/aiw-doc-review.txt
-   aiw review . 900 /tmp/aiw-doc-review.txt --ro --attach .tmp-baseline/doc-diff.txt --attach .tmp-baseline/doc-test.txt
+   aiw review . /tmp/aiw-doc-review.txt --ro --attach .tmp-baseline/doc-diff.txt --attach .tmp-baseline/doc-test.txt
    ```
 
    附件必须在工作目录内，越界文件会被拒绝；这里 `.tmp-baseline/` 已在 aiw 的 Git 忽略列表中。

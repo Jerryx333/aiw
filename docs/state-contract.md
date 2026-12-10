@@ -45,9 +45,18 @@ worker 在首次写 JSON 前创建或打开同名 `<pid>.lock` 并持有 `fcntl.
 | panel | 字符串或 null，`AIW_PANEL_DIR`，用于会诊分组；panel.py 为子进程设置 |
 | nested | 布尔值，启动 worker 时 `AIW_NESTED` 是否等于 `1` |
 | effort | 字符串，可选；本机 codex / codex-sol 本次实际推理档位（low/medium/high），转发时仅显式传参才出现 |
-| run_dir | 字符串，可选；转发时为本机 run 目录的绝对路径 |
+| run_dir | 字符串，当前尝试在本机的运行目录绝对路径。旧记录可能缺失 |
+| command | 字符串，派单参数数组以 UTF-8 紧凑 JSON 编码后的 SHA-256，用于关联 Heya 的接单记录 |
+| pick_dir | 字符串，派单原始工作目录，自动创建工作树时仍指向原目录 |
+| launchedAt | 整数，发布本次尝试标识时的 Unix 毫秒时间戳 |
+| executor | 字符串，可选。转发时为 `forward` |
+| idle_warned | 可选，当前尝试发出无动静提醒的 ISO 8601 时间戳 |
+
+上述派单标识（`command`、`pick_dir`、`seat`、`launchedAt`）同时保存在运行目录的 `dispatch.json`，供 Heya 在派单完成后查找关联。运行目录的 `status.json` 原子更新，字段为 `state`（`working`、`blocked`、`quiet`、`done` 或 `error`）、`kind`（`auth`、`permission` 或 null）、固定描述 `detail`、Unix 秒时间戳 `updated`，以及最后接收输出的 Unix 秒时间戳 `lastOutputAt`（尚无输出时为 null）。连续无输出达到 `AIW_QUIET_SECONDS`（默认 600 秒）后进入 `quiet`，新输出按内容更新为 `working` 或 `blocked`。该显示状态只按输出计时。无动静计时还考虑执行方文件和会话转录活动，在 T 提醒、2T 停止，每次尝试的总上限为 4T。旧记录可按原有在途规则展示。
 
 转发在启动命令前复用同一 liveness 锁和发布机制，`seat` 与 `actual` 均为请求的角色或座位名（执行期间尚不知道远端实际座位），`model` 为 `default`，`panel` 仍取 `AIW_PANEL_DIR`（map 为 null）。rc=69、rc=66 或启动失败后，本机尝试覆盖同一 inflight 文件并复用锁；退出时统一清理。
+
+两端更新 aiw 后，执行端在 `AIW_NO_FORWARD=1` 且有 `--chain` 的派单中，把运行中状态写成 `[aiw-live-v1]` 行。现有 `aiw-remote` 实时透传 stderr，发起端消费这些行并更新本机 `run_dir/status.json`，普通诊断仍发往 stderr。状态行仅传固定的状态、原因和输出时间戳。发起端按最终退出码归档状态。旧执行端继续由发起端显示在途和最终状态。
 
 ## tracks/<pid>.json
 
@@ -86,6 +95,7 @@ worker 在首次写 JSON 前创建或打开同名 `<pid>.lock` 并持有 `fcntl.
 | executor | 可选字符串；转发单固定为 `forward`，旧记录和本机单不写此字段 |
 | forward_host | 转发单的远端主机展示名，来自 `forward.json` 的字符串 `host`，缺失或类型错误为 null；不替代本机 `host` |
 | kind | 结果类别；判断成功只看 `kind == "ok"`，失败类型也以 kind 为准，如 `timeout`、`format`、`auth`、`transient`（供应商单次失败，顶替但不熔断）、`interrupted`、`skipped_breaker`、`missing_seat`（本机和执行端都没有点名座位，未执行） |
+| timeout_reason, timeout_s | aiw 主动停止执行时写入。原因是连续无动静 `idle` 或达到总上限 `total`，秒数是该次尝试生效的 T。 |
 | rc | 该次尝试的子进程退出码，不是 aiw 的最终退出码；跳过记录可为 null，不作为已完成尝试统计 |
 | secs | 本次尝试耗时秒数 |
 | err_tail | 错误输出最后 300 个字符，流水展示最后一行；跳过记录可能缺失 |
@@ -144,7 +154,7 @@ worker 在首次写 JSON 前创建或打开同名 `<pid>.lock` 并持有 `fcntl.
 
 ## 兼容性与验收
 
-改字段名或语义时必须同步修改 aiw-board，并更新 `tests/cases/misc.py` 的 `test_state_contract`。该测试运行真实 worker 配合假后端，在运行中校验 inflight 键集合恰好为上述 14 个字段，完成后校验账本最新记录至少包含约定的 11 个字段，并检查普通单不含 worktree/worktree_branch、`--worktree` 单含这两个可选字段且值对应运行目录和分支。
+改字段名或语义时必须同步修改 aiw-board，并更新 `tests/cases/misc.py` 的 `test_state_contract`。该测试运行真实 worker 配合假后端，在运行中校验 inflight 键集合恰好为上述 18 个必需字段，完成后校验账本最新记录至少包含约定的 11 个字段，并检查普通单不含 worktree/worktree_branch、`--worktree` 单含这两个可选字段且值对应运行目录和分支。
 
 运行：`python3 tests/test_harness.py test_state_contract`；完整回归：`python3 tests/test_harness.py`。
 

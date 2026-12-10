@@ -347,7 +347,7 @@ def local_config(repo):
     if new_seats:
         print(f'  · 仅本地的座位：{new_seats}')
 
-    seat_fields = {"disabled", "disabled_by_user", "max_concurrency", "kind", "provider", "model", "models",
+    seat_fields = {"disabled", "disabled_by_user", "max_concurrency", "default_timeout", "human_wait_timeout", "kind", "provider", "model", "models",
                    "free_guard", "free_only", "expects_credits", "require_no_tools", "tools_note", "adapter", "workspace", "template", "force_mode", "agent_pick"}
     seat_fields.update(key for seat in public_seats.values() if isinstance(seat, dict) for key in seat)
 
@@ -372,7 +372,8 @@ def local_config(repo):
     def walk(value, base, parts=()):
         key = '.'.join(parts)
         new_seat = len(parts) >= 2 and parts[0] == 'seats' and parts[1] in new_seats
-        known_optional = (len(parts) == 3 and parts[0] == "seats" and parts[2] in seat_fields) or parts in (("map_default",), ("errand",), ("errand", "home"))
+        known_optional = (len(parts) == 3 and parts[0] == "seats" and parts[2] in seat_fields) or parts in (
+            ("map_default",), ("errand",), ("errand", "home"), ("human_wait_patterns",))
         if parts == ('forward', 'runner_hosts') or (len(parts) == 3 and
                 parts[:2] == ('forward', 'runner_hosts') and parts[2].isdigit()):
             known_optional = True

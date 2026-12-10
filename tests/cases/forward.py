@@ -31,6 +31,74 @@ sys.exit(int(os.environ.get('FORWARD_RC', '0')))
     return cmd, env, wd, script
 
 
+def forward_live_status():
+    import hashlib
+    import subprocess
+
+    from support import wait_until
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        cmd, env, workdir, forwarder = fixture(root)
+        cmd[2] = 'codex'
+        remote = root / 'remote'
+        remote.mkdir()
+        release = remote / 'release'
+        cli = remote / 'codex'
+        cli.write_text(f"""#!{sys.executable}
+import os, sys, time
+from pathlib import Path
+print('Not logged in · Please run /login private-output', file=sys.stderr, flush=True)
+while not Path(os.environ['REMOTE_RELEASE']).exists():
+    time.sleep(.025)
+print('remote output')
+""")
+        cli.chmod(0o700)
+        forwarder.write_text(f"""#!{sys.executable}
+import os, sys
+from pathlib import Path
+root = Path(os.environ['REMOTE_ROOT'])
+args = sys.argv[2:]
+prompt = root / 'prompt.md'
+prompt.write_bytes(Path(args[3]).read_bytes())
+args[1], args[3] = str(root), str(prompt)
+print('ordinary relay diagnostic', file=sys.stderr, flush=True)
+env = dict(os.environ, AIW_STATE=str(root / 'state'))
+os.execve(sys.executable, [sys.executable, {str(REPO / 'ai_worker.py')!r}, *args], env)
+""")
+        env.update(CODEX_BIN=str(cli), REMOTE_ROOT=str(remote), REMOTE_RELEASE=str(release))
+        process = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            inflight = Path(env['AIW_STATE']) / 'inflight' / f'{process.pid}.json'
+            wait_until(inflight.exists, '发起端缺少 inflight', timeout=10)
+            row = json.loads(inflight.read_text())
+            run_dir = Path(row['run_dir'])
+            expected = hashlib.sha256(json.dumps(cmd[2:], ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+            check(row['command'] == expected and row['pick_dir'] == str(workdir.resolve())
+                  and row['seat'] == 'codex' and row['executor'] == 'forward' and row['launchedAt'] > 0, row)
+            identity = json.loads((run_dir / 'dispatch.json').read_text())
+            check(identity == {key: row[key] for key in ('command', 'pick_dir', 'seat', 'launchedAt')}, identity)
+            status_path = run_dir / 'status.json'
+            wait_until(lambda: json.loads(status_path.read_text())['state'] == 'blocked',
+                       '远端仍在运行时发起端应看到登录卡住', timeout=10)
+            status = json.loads(status_path.read_text())
+            check(status['kind'] == 'auth' and status['lastOutputAt'] and process.poll() is None, status)
+            check('private-output' not in status_path.read_text(), '状态包含执行方原始输出')
+            remote_statuses = list((remote / 'state/runs').glob('*/status.json'))
+            check(len(remote_statuses) == 1 and json.loads(remote_statuses[0].read_text())['state'] == 'blocked',
+                  '执行端必须使用独立状态目录')
+            release.touch()
+            out, err = process.communicate(timeout=10)
+            check(process.returncode == 0 and out == 'remote output\n', (out, err))
+            check('ordinary relay diagnostic' in err and '[aiw-live-v1]' not in err, err)
+            check(json.loads(status_path.read_text())['state'] == 'done' and not inflight.exists(),
+                  '发起端未写最终状态或未清理 inflight')
+        finally:
+            if process.poll() is None:
+                release.touch()
+                process.communicate(timeout=15)
+
+
 def forward_protocol():
     with tempfile.TemporaryDirectory() as td:
         t = Path(td); cmd, env, wd, script = fixture(t)
@@ -418,11 +486,11 @@ def forward_skips_local_only_seat():
 def forward_stdin_prompt():
     with tempfile.TemporaryDirectory() as td:
         t = Path(td); cmd, env, wd, script = fixture(t)
-        call = cmd[:]; call[5] = '-'
+        call = cmd[:4] + ['-'] + cmd[6:]
         r = sh(call, env=env, input='FORWARD_STDIN_MARKER')
         check(r.returncode == 0 and 'forward stdout' in r.stderr + r.stdout, r)
         data = json.loads((t / 'called').read_text()); run = Path(data['env']['AIW_FORWARD_RUN_DIR'])
-        check(data['argv'][4] == str(run / 'forward-prompt.md'), data['argv'])
+        check(data['argv'][3:5] == ['1800', str(run / 'forward-prompt.md')], data['argv'])
         snapshot = json.loads((run / 'snapshot.json').read_text())
         check(snapshot['prompt'] == 'FORWARD_STDIN_MARKER', snapshot['prompt'])
         check(snapshot['stdin_null'], '转发命令拿到了调用方的标准输入')
@@ -606,7 +674,7 @@ def chain_structured_retry():
               f'结构化重交没有钉在实际座位：{r.stdout}{r.stderr}')
 
 
-CASES = {fn.__name__: fn for fn in (forward_protocol, forward_named_seat_cannot_be_substituted, forward_receiver_missing_seat_runs_local, forward_identity_missing_named_seat_runs_local, forward_identity_other_64_does_not_rerun, forward_receiver_missing_seat_both_absent, forward_fallback_and_exclusions, forward_children_contract, forward_runner_hosts_config, forward_skips_disabled_seat, forward_carries_off_seats, forward_skips_local_only_seat, forward_stdin_prompt, forward_resolved_chain, receiver_explicit_chain, receiver_named_seat_unavailable_returns_66, chain_invalid_rejected, chain_structured_retry)}
+CASES = {fn.__name__: fn for fn in (forward_live_status, forward_protocol, forward_named_seat_cannot_be_substituted, forward_receiver_missing_seat_runs_local, forward_identity_missing_named_seat_runs_local, forward_identity_other_64_does_not_rerun, forward_receiver_missing_seat_both_absent, forward_fallback_and_exclusions, forward_children_contract, forward_runner_hosts_config, forward_skips_disabled_seat, forward_carries_off_seats, forward_skips_local_only_seat, forward_stdin_prompt, forward_resolved_chain, receiver_explicit_chain, receiver_named_seat_unavailable_returns_66, chain_invalid_rejected, chain_structured_retry)}
 
 def forward_write_filters_local_readonly_backups():
     with tempfile.TemporaryDirectory() as td:

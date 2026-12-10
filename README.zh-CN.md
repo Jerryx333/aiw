@@ -52,7 +52,7 @@ aiw doctor   # 提示 ~/.local/bin 不在 PATH 时，按提示加上再新开终
 
 ```bash
 printf '%s\n' '阅读本仓库，说明入口，并引用文件位置。不要修改文件。' > /tmp/aiw-review.txt
-aiw review "$HOME/.claude/aiw" 900 /tmp/aiw-review.txt --ro
+aiw review "$HOME/.claude/aiw" /tmp/aiw-review.txt --ro
 ```
 
 结果直接打印在终端：`[ai-worker] 实际执行方：…` 是真正干活的座位，`[ai-worker] 全文：…` 是存档位置。每单的任务原文、完整结果和错误输出都在 aiw 仓库的 `state/runs/` 里；失败时最后一行改为「排查」目录，先看其中的 `stderr.txt`。Codex 下次启动可能要求信任新钩子。
@@ -154,19 +154,23 @@ Linux 尚未测试，已测试 macOS。
 
 | 命令 | 用途与示例 |
 | --- | --- |
-| `aiw write . 1200 task.txt` | 改代码（Codex 主会话改文件自己做） |
-| `aiw review . 900 task.txt` | 只读评审、在仓库里找代码 |
-| `aiw draft . 600 task.txt` | 起草、改写、摘要 |
+| `aiw write . task.txt` | 改代码（Codex 主会话改文件自己做） |
+| `aiw review . task.txt` | 只读评审、在仓库里找代码 |
+| `aiw draft . task.txt` | 起草、改写、摘要 |
 | `aiw doctor` | 看各角色落到哪个模型、安装是否正常 |
-| `aiw <座位> . 900 task.txt` | 点名某个座位派单；常用开关 `--ro` 只读、`--worktree` 在独立 worktree 里派写单、`--no-net` 为 Codex 写单关闭网络（默认开放网络和本地端口，兼容 `--net`），细则见[参考手册](docs/reference.zh-CN.md#命令) |
-| `aiw panel` | 收集多家独立意见：`aiw panel . 600 task.txt --prior prior.md`，用 `--prior` 附上自己的判断，逐条接受、驳回或暂缓，不按多数票 |
-| `aiw map` | 逐文件执行同一要求：`aiw map . 600 task.txt src/a.py src/b.py` |
+| `aiw <座位> . task.txt` | 点名某个座位派单；常用开关 `--ro` 只读、`--worktree` 在独立 worktree 里派写单、`--no-net` 为 Codex 写单关闭网络（默认开放网络和本地端口，兼容 `--net`），细则见[参考手册](docs/reference.zh-CN.md#命令) |
+| `aiw panel` | 收集多家独立意见：`aiw panel . task.txt --prior prior.md`，用 `--prior` 附上自己的判断，逐条接受、驳回或暂缓，不按多数票 |
+| `aiw map` | 逐文件执行同一要求：`aiw map . task.txt src/a.py src/b.py` |
 | `aiw goal init / verify` | 建清单 `aiw goal init docs/goals/demo.json`，修改任务、验证命令和路径后运行 `aiw goal verify docs/goals/demo.json --full` |
 | `aiw off [30m/2h/3d/forever]` / `aiw on` / `aiw status` | 关闭派单提示（默认至本地次日零点）、恢复、查看状态；仍可点名派单 |
 | `aiw rate` | 给派单评分：`aiw rate <run> ok\|fixed\|rework\|discard [--note 文本]`；待评分单见 `aiw rate --pending` |
 | `aiw note` | 保存观察：`aiw note . "检查失败" --expected "检查通过" --evidence "测试输出"` |
 | `aiw sync` | 快进更新 aiw 和已安装的 agent-use 组件；更新规则/钩子需重跑安装 |
 | `aiw gc` | 清理旧归档（默认保留 30 天），先预览：`aiw gc 30 --dry-run` |
+
+超时秒数 `T` 可省略，旧写法仍可显式填写。默认先用座位的 `default_timeout`（可在 `seats.local.json` 中覆盖，须为正整数秒），其次按角色取 write 2400、review 1800、draft 1200。点名座位缺省 1800。连续无动静到 T 提醒、到 2T 停止，累计运行到 4T 触发总上限。停止时保留已有产出，返回 124，并在账本记录 `timeout_reason`（`idle`、`total` 或 `human`）和实际使用的 `timeout_s`。
+
+aiw 会自动识别执行方进程组及子进程中的 `chrome-use session handoff`（包括 `npx chrome-use`）。等人期间暂停无动静和 4T 总时长计时，离开后从零计算无动静时间；每段等待提醒一次，配置了 Discord 则发送通知，macOS 也会尝试发系统通知。每段最多等 2700 秒，可用座位的正整数 `human_wait_timeout` 覆盖。超限保留产出，返回 124，`timeout_reason=human`。可在 `seats.local.json` 顶层用 `human_wait_patterns`（正则字符串列表）追加匹配规则。
 
 </details>
 

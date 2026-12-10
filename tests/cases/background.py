@@ -1,6 +1,8 @@
 """background dispatch and completion notice cases (issue #63)."""
 from __future__ import annotations
 
+import hashlib
+
 from support import (
     Path,
     REPO,
@@ -76,7 +78,7 @@ def background_success_and_parallel():
         t = Path(td)
         env, wd, prompt = fixture(t, FAKE_AU_QODER="brief")
         a = aiw("qoder", str(wd), "30", str(prompt), "--ro", "--background", env=env)
-        b = aiw("qoder", str(wd), "30", "-", "--background", "--ro", env=env, input="STDIN_MARKER")
+        b = aiw("qoder", str(wd), "-", "--background", "--ro", env=env, input="STDIN_MARKER")
         check(a.returncode == 0 and b.returncode == 0, a.stderr + b.stderr)
         check("会通知本会话 pi-1a2b3c4d" in a.stdout and "不用轮询" in a.stdout, a.stdout)
         first, second = job_id(a.stdout), job_id(b.stdout)
@@ -108,6 +110,43 @@ def background_success_and_parallel():
         check(r.returncode == 0 and "已通知 pi-1a2b3c4d" in r.stdout, r.stdout)
         r = aiw("bg", "list", env=env)
         check(first in r.stdout and second in r.stdout, r.stdout)
+
+
+def background_dispatch_identity():
+    with tempfile.TemporaryDirectory() as td:
+        t = Path(td)
+        env, wd, _ = fixture(t)
+        release = t / "release"
+        cli = t / "codex"
+        cli.write_text(f"""#!{sys.executable}
+import os, time
+from pathlib import Path
+while not Path(os.environ["RELEASE"]).exists():
+    time.sleep(.02)
+print("finished")
+""")
+        cli.chmod(0o700)
+        env.update(CODEX_BIN=str(cli), RELEASE=str(release))
+        argv = ["codex", str(wd), "15", "-", "--ro", "--background", "--no-notify", "--no-fallback"]
+        r = aiw(*argv, env=env, input="后台派单")
+        check(r.returncode == 0, r.stderr)
+        ident = job_id(r.stdout)
+
+        def live_row():
+            for path in (t / "state/inflight").glob("*.json"):
+                return json.loads(path.read_text())
+
+        try:
+            row = wait_until(live_row, "后台单缺少 inflight", timeout=10)
+            expected = hashlib.sha256(json.dumps(argv, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+            check(row["command"] == expected and row["pick_dir"] == str(wd.resolve())
+                  and row["seat"] == "codex", row)
+        finally:
+            release.touch()
+            data = finished(t, ident)
+        check(data["state"] == "succeeded", data)
+        identity = json.loads((Path(data["run_dir"]) / "dispatch.json").read_text())
+        check(identity == {key: row[key] for key in ("command", "pick_dir", "seat", "launchedAt")}, identity)
 
 
 def background_failure_timeout():
@@ -216,6 +255,7 @@ def background_address_and_result_path():
 
 CASES = {case.__name__: case for case in (
     background_success_and_parallel,
+    background_dispatch_identity,
     background_failure_timeout,
     background_no_notify_and_guards,
     background_lost_supervisor,

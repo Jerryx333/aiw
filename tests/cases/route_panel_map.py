@@ -125,7 +125,7 @@ def map_interrupt():
         sys.path.pop(0)
     module.SEATS = legacy_config()
     check(module.SEATS['fallback']['workbuddy'] == ['qoder', 'opencode'], 'workbuddy 顶替链变化')
-    check(module.outer_timeout('workbuddy', 17, 9) == 3 * (17 + 30) + 9,
+    check(module.outer_timeout('workbuddy', 17, 9) == 3 * (4 * 17 + 30) + 9,
           '外层限时应覆盖三家和 agent-use 余量')
     started = time.monotonic()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -251,8 +251,8 @@ def map_batch():
         check(r.returncode == 64 and '不再嵌套派单' in r.stderr and ledger.read_bytes() == before, r.stderr)
         r, out, summary = run(['--seat', 'doubao', '--jobs', '3'])
         check(r.returncode == 0 and '并发' in r.stderr and 'jobs=1' in r.stderr and summary['jobs'] == 1, r.stderr)
-        # 每家余量内的合法运行不能被旧 timeout + grace 截断。
-        cmd[4] = '1'
+        # 假供应商静默约 2 秒，有效执行仍在 2T 内，外层不能提前截断。
+        cmd[4] = '2'
         r, out, summary = run(changes={'FAKE_AU_WORKBUDDY': 'brief', 'AIW_MAP_GRACE': '0'})
         check(r.returncode == 0, str(summary))
         # 缩短外层函数的测试时钟，仍走真实 worker，验证超时归档和 124。
@@ -902,13 +902,13 @@ def panel_map_stdin_prompt():
         t = Path(td); wd = t / 'work'; wd.mkdir(); (wd / 'a.txt').write_text('item')
         env = dict(os.environ, AIW_STATE=str(t / 'state'), AGENT_USE_HOME=str(fake_agent_use(t)))
         aiw = ['bash', str(REPO / 'bin/aiw')]
-        r = real_sh(aiw + ['panel', str(wd), '10', '-', 'qoder', 'workbuddy', '--prior', str(wd / 'a.txt')], env=env, input='PANEL_STDIN_MARKER')
+        r = real_sh(aiw + ['panel', str(wd), '-', 'qoder', 'workbuddy', '--prior', str(wd / 'a.txt')], env=env, input='PANEL_STDIN_MARKER')
         check(r.returncode == 0, r.stdout + r.stderr)
         d = next((t / 'state/panels').iterdir())
         check((d / 'prompt.md').read_text() == 'PANEL_STDIN_MARKER', (d / 'prompt.md').read_text())
         r = real_sh(aiw + ['panel', str(wd), '10', '-', 'qoder', 'workbuddy'], env=env, input='')
         check(r.returncode == 64 and '标准输入的 prompt 是空的' in r.stderr, r.stderr)
-        r = real_sh(aiw + ['map', str(wd), '10', '-', 'a.txt'], env=env, input='MAP_STDIN_MARKER')
+        r = real_sh(aiw + ['map', str(wd), '-', 'a.txt'], env=env, input='MAP_STDIN_MARKER')
         check(r.returncode == 0, r.stdout + r.stderr)
         m = next((t / 'state/maps').iterdir())
         check((m / 'prompt.md').read_text() == 'MAP_STDIN_MARKER', (m / 'prompt.md').read_text())

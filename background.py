@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """普通派单的后台模式与完成通知（issue #63）。
 
-    aiw <seat> <workdir> <timeout_s> <prompt_file|-> --background [--no-notify] [--net | --no-net] [派单选项 ...]
+    aiw <seat> <workdir> [timeout_s] <prompt_file|-> --background [--no-notify] [--net | --no-net] [派单选项 ...]
     aiw bg status <编号> [--json] | result <编号> | list [--all]
 
 后台模式先做和普通派单相同的用法检查，再交给脱离当前会话的监工进程执行，
@@ -114,29 +114,27 @@ def start(argv: list[str]) -> int:
         print("[aiw bg] 已在被外包的会话里，不能后台派单（执行方不得联系或唤醒其它会话）", file=sys.stderr)
         return 64
     notify = "--no-notify" not in argv
-    argv = [a for a in argv if a not in ("--background", "--no-notify")]
     sys.path.insert(0, str(HERE))
-    from ai_worker import AttachError, split_argv
+    from ai_worker import AttachError, dispatch_command_digest, dispatch_positionals, split_argv
+    command = dispatch_command_digest(argv)
+    argv = [a for a in argv if a not in ("--background", "--no-notify")]
     try:
         values = {}
         args, flags, _ = split_argv(argv, DISPATCH_FLAGS, values=values)
+        seat, workdir, _, prompt_file = dispatch_positionals(args)
     except AttachError as e:
         print(f"[aiw bg] {e}", file=sys.stderr)
         return 64
-    if len(args) != 4 or args[0] in {"doctor", "enable"}:
+    if seat in {"doctor", "enable"}:
         print(USAGE, file=sys.stderr)
         return 64
     # 和普通派单一样先拦下不读座位配置就能判的用法错误；要读配置的检查（座位
     # 是否存在、停用、只读座位等）留给后台执行，失败照常通知 failed。
-    seat, workdir, timeout_s, prompt_file = args
     readonly = "--ro" in flags or "--text" in flags or seat in ("review", "draft")
     for flag, name in (("verify", "--verify"), ("--worktree", "--worktree")):
         if (values.get(flag) or flag in flags) and readonly:
             print(f"[aiw bg] {name} 只用于写任务", file=sys.stderr)
             return 64
-    if not timeout_s.isdigit() or int(timeout_s) <= 0:
-        print(f"[aiw bg] 超时应为正整数秒，收到 {timeout_s!r}", file=sys.stderr)
-        return 64
     if not Path(workdir).is_dir():
         print(f"[aiw bg] 工作目录不存在：{workdir}", file=sys.stderr)
         return 64
@@ -144,7 +142,7 @@ def start(argv: list[str]) -> int:
         print(f"[aiw bg] 读不了 prompt 文件 {prompt_file}", file=sys.stderr)
         return 64
     stdin_prompt = None
-    if args[3] == "-":
+    if prompt_file == "-":
         if argv.count("-") != 1:
             print("[aiw bg] 参数里有多个「-」，分不清哪个是标准输入 prompt，请改用说明文件", file=sys.stderr)
             return 64
@@ -165,7 +163,7 @@ def start(argv: list[str]) -> int:
         prompt = path / "prompt.md"
         prompt.write_text(stdin_prompt, encoding="utf-8")
         argv[argv.index("-")] = str(prompt)
-    job = {"id": job_id, "argv": argv, "cwd": os.getcwd(), "started_at": now(), "state": "running",
+    job = {"id": job_id, "argv": argv, "command": command, "cwd": os.getcwd(), "started_at": now(), "state": "running",
            "notify": {"address": address} if address else {"disabled": reason}}
     save(path, job)
     # 先在这里拿锁再交给监工，status 从第一刻起就判得出活着，没有「刚启动误报 lost」的空档。
@@ -253,8 +251,12 @@ def supervise(job_id: str, lock_fd: str) -> int:
     child = None
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, forward)
+    env = dict(os.environ)
+    env.pop("AIW_BACKGROUND_COMMAND_DIGEST", None)
+    if isinstance(job.get("command"), str):
+        env["AIW_BACKGROUND_COMMAND_DIGEST"] = job["command"]
     with (path / "stdout.log").open("wb") as out, (path / "stderr.log").open("wb") as err:
-        child = subprocess.Popen(worker, stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=job["cwd"])
+        child = subprocess.Popen(worker, stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=job["cwd"], env=env)
         while True:
             try:
                 rc = child.wait()

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # aiw — aiw 统一入口。任意项目、任意机器同一个命令。
-#   aiw <write|review|draft|seat> <workdir> <timeout_s> <prompt_file|-> [--ro] [--text] [--no-fallback] [--chain seat-a,seat-b] [--no-findings] [--attach 文件 ...] [--verify 命令 ...] [--verify-timeout 秒]   外包一单
+#   aiw <write|review|draft|seat> <workdir> [timeout_s] <prompt_file|-> [--ro] [--text] [--no-fallback] [--chain seat-a,seat-b] [--no-findings] [--attach 文件 ...] [--verify 命令 ...] [--verify-timeout 秒]   外包一单
 #     prompt_file 写 - 时从标准输入读；--text 隐含 --ro；workspace 座位禁用工具；draft 自动启用
 #   aiw <seat> ... --background [--no-notify]  后台派单：立即返回任务编号，结束后用 ocs 通知发起会话
 #   aiw bg status <编号> [--json] | result <编号> | list [--all]  查看后台派单
@@ -18,8 +18,8 @@
 #   aiw enable <seat|provider:model>  用户确认仍免费后恢复单条停用记录
 #   aiw freecheck [--install|--uninstall]  免费检查 / 每日 09:30 定时任务
 #   aiw doctor [--fingerprint] 检查各座位 CLI 安装/版本/熔断
-#   aiw panel <workdir> <timeout_s> <prompt_file> [seat ...] [--attach 文件 ...] [--free]   同时问几家，收齐独立意见
-#   aiw map <workdir> <timeout_s> <prompt_file> <文件 ...> [--seat 座位] [--jobs N]   逐文件并行派单
+#   aiw panel <workdir> [timeout_s] <prompt_file> [seat ...] [--attach 文件 ...] [--free]   同时问几家，收齐独立意见
+#   aiw map <workdir> [timeout_s] <prompt_file> <文件 ...> [--seat 座位] [--jobs N]   逐文件并行派单
 #   aiw flow run <流程文件> [--resume <流水目录>] | aiw flow status <流水目录>   多步流水线（并行→逐条→汇总，可续跑）
 #   aiw handoff --template | --path | <交接文件> [--workdir DIR]
 #   aiw route "消息"            看这条消息会派给谁

@@ -68,9 +68,9 @@ def calls(t: Path) -> list:
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
-def worker(t: Path, env: dict, *extra, seat="codex-sol"):
+def worker(t: Path, env: dict, *extra, seat="codex-sol", timeout="30"):
     (t / "p.md").write_text("评审这段代码")
-    return sh([sys.executable, str(REPO / "ai_worker.py"), seat, str(t), "30", str(t / "p.md"), "--ro",
+    return sh([sys.executable, str(REPO / "ai_worker.py"), seat, str(t), *([timeout] if timeout else []), str(t / "p.md"), "--ro",
                "--schema", str(t / "issues.json"), *extra], env=env)
 
 
@@ -113,7 +113,7 @@ def structured_ok_and_json():
     path = Path(next(l for l in p.stderr.splitlines() if "结构化结果：" in l).split("结构化结果：", 1)[1])
     saved = json.loads(path.read_text())
     check(saved["ok"] and saved["value"] == value and saved["attempts"] == 1 and saved["actual"] == "codex-sol", str(saved))
-    p = worker(t, env, "--json")
+    p = worker(t, env, "--json", timeout=None)
     check(p.returncode == 0 and json.loads(p.stdout) == value, "--json 应只输出 JSON：" + p.stdout)
     check("AIW-RESULT" in calls(t)[0]["prompt"] and '"claim"' in calls(t)[0]["prompt"], "说明里没追加格式要求")
     check(len(ledger(env)) == 2 and all(r["kind"] == "ok" for r in ledger(env)), "账本应各一行 ok")

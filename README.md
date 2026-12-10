@@ -52,7 +52,7 @@ To try the command without touching any configuration: `~/.claude/aiw/install.sh
 
 ```bash
 printf '%s\n' 'Read this repository. Explain its entry points with file references. Do not edit files.' > /tmp/aiw-review.txt
-aiw review "$HOME/.claude/aiw" 900 /tmp/aiw-review.txt --ro
+aiw review "$HOME/.claude/aiw" /tmp/aiw-review.txt --ro
 ```
 
 The result prints to your terminal: `[ai-worker] 实际执行方：…` ("actual seat") names the seat that did the work; `[ai-worker] 全文：…` ("full text") points to the saved result. Every run keeps its task, full result and error output under `state/runs/` in the aiw checkout; on failure the last line says 排查 ("troubleshoot") instead, so start with that directory's `stderr.txt`. Codex may ask you to trust the new hook when it next starts.
@@ -154,19 +154,23 @@ If the rules feel too forceful, override them with personal rules, remove `@~/.c
 
 | Command | Purpose and example |
 | --- | --- |
-| `aiw write . 1200 task.txt` | Edit code (a Codex main session edits files itself) |
-| `aiw review . 900 task.txt` | Read-only review, finding code |
-| `aiw draft . 600 task.txt` | Drafts, rewrites, summaries |
+| `aiw write . task.txt` | Edit code (a Codex main session edits files itself) |
+| `aiw review . task.txt` | Read-only review, finding code |
+| `aiw draft . task.txt` | Drafts, rewrites, summaries |
 | `aiw doctor` | Shows which model each role resolves to and checks the install |
-| `aiw <seat> . 900 task.txt` | Assign to a named seat; common flags: `--ro` read-only, `--worktree` writes in an independent worktree, `--no-net` disables network access for Codex writes (enabled by default; `--net` remains accepted); details in the [reference manual](docs/reference.zh-CN.md#命令) (Chinese) |
-| `aiw panel` | Collect independent opinions: `aiw panel . 600 task.txt --prior prior.md`; pass your own judgment with `--prior`, then accept, reject or defer each opinion, without majority voting |
-| `aiw map` | Apply one instruction per file: `aiw map . 600 task.txt src/a.py src/b.py` |
+| `aiw <seat> . task.txt` | Assign to a named seat; common flags: `--ro` read-only, `--worktree` writes in an independent worktree, `--no-net` disables network access for Codex writes (enabled by default; `--net` remains accepted); details in the [reference manual](docs/reference.zh-CN.md#命令) (Chinese) |
+| `aiw panel` | Collect independent opinions: `aiw panel . task.txt --prior prior.md`; pass your own judgment with `--prior`, then accept, reject or defer each opinion, without majority voting |
+| `aiw map` | Apply one instruction per file: `aiw map . task.txt src/a.py src/b.py` |
 | `aiw goal init / verify` | Create a checklist with `aiw goal init docs/goals/demo.json`; edit tasks, verification commands and paths, then run `aiw goal verify docs/goals/demo.json --full` |
 | `aiw off [30m/2h/3d/forever]` / `aiw on` / `aiw status` | Pause dispatch hints (until the next local midnight by default), resume, or check status; explicit assignments still work |
 | `aiw rate` | Rate an assignment: `aiw rate <run> ok\|fixed\|rework\|discard [--note text]`; find unrated runs with `aiw rate --pending` |
 | `aiw note` | Save an observation: `aiw note . "Check failed" --expected "Check passes" --evidence "test output"` |
 | `aiw sync` | Fast-forward aiw and installed agent-use components; rerun the installer to refresh rules/hooks |
 | `aiw gc` | Clean old archives (30 days by default); preview: `aiw gc 30 --dry-run` |
+
+The timeout in seconds (`T`) is optional. The seat’s positive-integer `default_timeout` takes precedence and can be overridden in `seats.local.json`. Without a seat override, write uses 2400, review 1800, draft 1200, and a named seat 1800. The worker warns after T seconds of inactivity, stops after 2T seconds of inactivity, and stops at 4T of counted runtime even while active. A timeout exits with 124, preserves partial output, and records `timeout_reason` (`idle`, `total`, or `human`) and the effective `timeout_s` in the ledger.
+
+aiw detects `chrome-use session handoff` (including `npx chrome-use`) in the worker’s process group and descendants. While waiting for a person, it pauses the inactivity and 4T runtime clocks and starts a fresh inactivity window afterward. Each wait triggers one notice, with Discord delivery when configured and a native notification on macOS. The limit is 2700 seconds per wait, configurable per seat with a positive integer `human_wait_timeout`. Exceeding it preserves partial output, exits with 124, and records `timeout_reason=human`. Add custom regular expressions through the top-level `human_wait_patterns` list in `seats.local.json`.
 
 </details>
 
