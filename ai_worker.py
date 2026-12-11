@@ -3300,6 +3300,8 @@ def _doctor() -> int:
     print(fingerprint_line(fingerprint(HERE, registry_info=agent_use_registry_info, adapter_home=agent_use_home)))
     registry_check(SEATS, agent_use_registry)
     local_failures = local_config(HERE)
+    from push_guard import doctor_line
+    print(doctor_line())  # 本机可选钩子，缺失仅提示。
     try:
         command = forward_command(SEATS)
         status = ('被 AIW_NO_FORWARD 关闭' if os.environ.get('AIW_NO_FORWARD') == '1'
