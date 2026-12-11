@@ -299,15 +299,15 @@ exit 0
         env = dict(os.environ, PATH=str(bins) + os.pathsep + os.environ['PATH'],
                    AGENT_USE_HOME=str(core), AIW_ADAPTERS_HOME=str(adapters),
                    AIW_PYTHON=sys.executable, GIT_CALLS=str(log))
-        for mode, expected in [('fail', [repo, core]), ('ok', [repo, core, adapters]),
-                               ('nongit', [repo, adapters])]:
+        for mode, expected in [('fail', [repo, core]), ('ok', [repo, core]), ('nongit', [repo])]:
             env['CORE_MODE'] = mode
             log.write_text('')
             r = sh(['bash', str(repo / 'bin/aiw'), 'sync'], env=env)
             check(r.returncode == 0, r.stdout + r.stderr)
             check(log.read_text().splitlines() == list(map(str, expected)),
                   'sync 更新顺序错误: ' + log.read_text())
-            check(('核心更新失败，跳过适配器更新以免版本错配' in r.stdout) == (mode == 'fail'), r.stdout)
+            check(('⚠ agent-use 更新失败' in r.stdout) == (mode == 'fail'), r.stdout)
+            check(r.stdout.count('agent-use-adapters 已停更') == 1, r.stdout)
 
 
 def workspace_old_agent_use_fallback():

@@ -177,6 +177,6 @@ if not entry.is_symlink() and entry.resolve() == repo:
     print('· 仓库和 state/ 保留，不需要可自行删除 ~/.claude/aiw')
 if not claude_had_hook:
     print('· 如装过 aiw 插件，请在 Claude Code 里停用')
-print('· 保留本地配置 ~/.config/aiw/、agent-use / agent-use-adapters、仓库和 state/。')
+print('· 保留本地配置 ~/.config/aiw/、aiw 仓库及 state/、agent-use 和已停更的 agent-use-adapters 仓库。')
 print('· 保留 ~/.claude/settings.json 的 autoCompactWindow；不再需要自动压缩兜底时可自行删除。')
 PYEOF

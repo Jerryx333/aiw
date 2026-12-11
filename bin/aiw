@@ -34,7 +34,7 @@
 #   aiw weekly [days] [--json]  本机周报
 #   aiw snapshot               写本机脱敏快照到 snapshots/<host>.json（用于两台机器查漂移）
 #   aiw gc [天数] [--dry-run]   清理旧 runs/panels/maps（默认 30 天）
-#   aiw sync                   先 git pull --ff-only 更新 aiw，再更新已安装的 agent-use 和 agent-use-adapters（后两者失败只警告）
+#   aiw sync                   先 git pull --ff-only 更新 aiw，再更新已安装的 agent-use（agent-use 更新失败只警告）
 set -euo pipefail
 # 解析软链，找到仓库目录（兼容 macOS 自带 bash 3.2，不用 readlink -f）
 src="${BASH_SOURCE[0]}"
@@ -117,10 +117,11 @@ case "$cmd" in
     source "${H}/agent_use_setup.sh"
     aiw_git -C "${H}" pull --ff-only
     aiw_agent_use_paths
-    if aiw_is_git_repo "$AU" && ! aiw_pull_optional "$AU" agent-use; then
-      echo '核心更新失败，跳过适配器更新以免版本错配'
-    elif aiw_is_git_repo "$ADAPTERS"; then
-      aiw_pull_optional "$ADAPTERS" agent-use-adapters || :
+    if aiw_is_git_repo "$AU"; then
+      aiw_pull_optional "$AU" agent-use || :
+    fi
+    if ! aiw_warn_legacy_registry && { [ -e "$ADAPTERS" ] || [ -L "$ADAPTERS" ]; }; then
+      echo '· agent-use-adapters 已停更，可自行删除旧目录。'
     fi
     exit 0
     ;;

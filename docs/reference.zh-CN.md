@@ -60,9 +60,9 @@ Claude / Codex / pi / omp 主会话的多模型分工层，支持本地接入其
 ```bash
 git clone https://github.com/Jerryx333/aiw.git ~/.claude/aiw
 ~/.claude/aiw/install.sh
-# 可选：一并安装公开核心、现成适配器并补充本地 OpenCode 免费文本座位
+# 可选：安装或更新 agent-use 并注册 provider，座位需自行添加
 ~/.claude/aiw/install.sh --with-agent-use
-# 按所用 CLI / 适配器的官方说明登录；Codex 可用 codex login 登录官方账号，或自行配置。
+# 按所用 CLI 的官方说明登录；Codex 可用 codex login 登录官方账号，或自行配置。
 aiw doctor
 ```
 
@@ -70,7 +70,9 @@ aiw doctor
 
 通过插件管理 aiw 派单钩子的机器用 `~/.claude/aiw/install.sh --claude-hook=plugin`，由插件管理派单钩子，并清理 settings.json 中的重复钩子。卸载插件后，不带参数重跑即恢复（默认 `--claude-hook=settings`）。
 
-`--with-agent-use` 可与 `--claude-hook=settings|plugin` 任意组合。核心路径用 `AGENT_USE_HOME`（默认 `~/.local/share/agent-use`，新路径不存在时沿用已有的 `~/code/ai/agent-use`），适配器路径用 `AIW_ADAPTERS_HOME`（默认解析出的核心目录同级的 `agent-use-adapters`）；仓库地址可用 `AIW_AGENT_USE_REPO` / `AIW_ADAPTERS_REPO` 覆盖。只补充 `AIW_CONFIG` 或 `~/.config/aiw/seats.local.json` 中缺失的 `opencode` 座位和 fallback；坏 JSON 不改，注册表冲突保留原文件并提示自行合并。不选参数且核心缺失时会给出安装建议。
+`--with-agent-use` 可与 `--claude-hook=settings|plugin` 任意组合。安装器克隆或快进更新 agent-use，再调用它的 `scripts/install.sh` 安装 provider 注册表。仓库路径由 `AGENT_USE_HOME` 指定，默认 `~/.local/share/agent-use`，默认路径不存在时沿用已有的 `~/code/ai/agent-use`。克隆地址可用 `AIW_AGENT_USE_REPO` 覆盖。安装器会报告注册表脚本缺失或失败。座位和顶替链需自行在 `AIW_CONFIG` 或 `~/.config/aiw/seats.local.json` 中配置。未选此参数且核心缺失时会给出安装建议。
+
+迁移时，安装器会检查 `AGENT_USE_CONFIG` 和默认用户注册表。发现指向旧 `agent-use-adapters` 的注册表软链时，请手动删除该软链，再重跑 `install.sh --with-agent-use`。如果 `AGENT_USE_CONFIG` 直接指定旧注册表文件，请先取消该变量再重跑。`AIW_ADAPTERS_HOME` 可指定旧目录，默认取 agent-use 仓库同级的 `agent-use-adapters`。
 
 `install.sh` 幂等，仅对已有且发生改动的文件在改动前备份为 `.bak-年月日-时分秒`；新建或未变的文件不备份。`~/.local/bin/aiw` 软链会被替换且不备份：
 - `~/.claude/CLAUDE.md` 末尾加一行 `@~/.claude/aiw/CLAUDE.md`（原内容保留）
@@ -254,7 +256,7 @@ flowchart LR
 
 角色解析到哪个座位见 `aiw doctor`。
 
-agent_use 座位通过本地配置接入 [agent-use](https://github.com/Jerryx333/agent-use) 适配器，非 workspace 文本座位使用 `--attach 文件` 提供仓库材料。开源 agent-use 仅提供调度核心，所需适配器须自行安装。公开版含 codex、codex-sol、claude、claude-write，顶替链均为空。
+agent_use 座位通过本地配置接入 agent-use 的 provider，非 workspace 文本座位使用 `--attach 文件` 提供仓库材料。可用的 provider 由 agent-use 注册表声明，所需 CLI 需按各自说明安装。公开版含 codex、codex-sol、claude、claude-write，顶替链均为空。
 
 本地适配器的工具权限、模型限制和登录要求由其自身文档说明。
 
@@ -357,7 +359,7 @@ aiw 会自动识别执行方进程组及子进程中的 `chrome-use session hand
 孤儿回收：`aiw reap` 仅扫描同 uid、ppid=1 的白名单开发/测试命令：`python -m http.server`、http-server、vite、next dev、webpack serve/webpack-dev-server、npm/pnpm run dev/start/serve/preview、node --test、vitest、jest、pytest、xcodebuild。命令含 `hc `、herdr、chrome-use、ChromeUse、Google Chrome、claude、codex 时优先排除。只对初筛候选读取环境；必须有 `AIW_OWNER_PID`（优先）或 `CLAUDE_PID`，且 owner 已不存在；`AIW_KEEP=1` 永不回收。默认最小存活 1800 秒；指定 `--owner PID` 时只匹配该 owner（不要求已退出），默认最小存活 0，可用 `--min-age` 覆盖。先 TERM，自身为进程组组长则发给整组，最多 5 秒后 KILL；打印每项和合计。`--dry-run` 只列出「将回收」。普通 slot 入口自动执行无 owner、默认最小存活回收，用名额目录时间戳及锁限制为每 10 分钟一次；异常只警告，有回收时 stderr 报合计；`AIW_REAP=0` 禁用。write 池和已持有 slot 的嵌套调用不触发回收。代理 shell 未设置 `AIW_OWNER_PID` 时优先继承 `CLAUDE_PID`，否则最多检查 8 层祖先，识别 codex/claude/pi/omp/opencode 后导出 owner，子 shell 继承。
 
 
-`aiw sync` 先照旧对 aiw 执行 `git pull --ff-only`，失败时保留其退出码；成功后对已存在的 agent-use 和 agent-use-adapters Git 仓库分别快进更新，后两者失败只警告。目录覆盖变量与安装相同。
+`aiw sync` 先对 aiw 执行 `git pull --ff-only`，失败时保留其退出码。成功后快进更新已有的 agent-use Git 仓库，失败只警告。注册表仍指向旧目录时，同步会给出与安装器相同的迁移步骤。注册表已迁移且旧目录仍存在时，同步会提示旧目录已停更、可自行删除。目录覆盖变量与安装相同。
 
 核心入口缺失且无启用的 `agent_use` 座位时，`aiw doctor` 给出 `install.sh --with-agent-use` 建议，不影响退出码；已有启用座位时沿用缺失提示。
 
@@ -622,7 +624,7 @@ Claude 在 aiw 引入行后引入 `CLAUDE.personal.md`；文件不存在时不�
 公开默认的 Discord 频道为空：未配置频道且没有 `AIW_DISCORD_CHANNEL` 时跳过通知。个人停用决定与登录提示也应放在本地文件中。`rules_hash` 仍标识公开规则文件，`effective_hash` 标识合并后的行为配置；通知、findings 设置和座位说明不影响后者。
 
 
-当前公开默认有 `codex`、`codex-sol`、`claude`、`claude-write` 四个 CLI 座位，默认顶替链均为空。`panel_default` 为 `["codex-sol", "claude"]`，按 `self_seats` 排除主会话；`panel_free` 为空。`agent_use` 座位通过本地配置接入，并依赖本机安装的适配器，公开 agent-use 不附带这些适配器或跑腿服务。
+当前公开默认有 `codex`、`codex-sol`、`claude`、`claude-write` 四个 CLI 座位，默认顶替链均为空。`panel_default` 为 `["codex-sol", "claude"]`，按 `self_seats` 排除主会话；`panel_free` 为空。`agent_use` 座位通过本地配置接入，并依赖 agent-use 注册的 provider 及其所需 CLI。
 
 CLI 座位可选 `adapter`：缺省或 `null` 为普通 CLI；目前字符串仅允许 `"codex"`，且仅用于 `kind=cli`。本地 `"adapter": null` 可清除公开配置继承值，部分字段覆盖则继续继承。升级时，本地覆盖会继承公开配置的 adapter；若将 `codex`/`codex-sol` 改为非 Codex 的 CLI 或 `agent_use`，须显式写 `"adapter": null`；继续使用 Codex 时，`argv_rw`/`argv_ro` 须保持 exec 形状。Codex 适配器要求 `argv_rw`、`argv_ro` 的 `argv[0]` 为 `"{bin}"`，第二项为 `"exec"`，各恰好含一个 `"--sandbox"`，`argv_ro` 其后必须为 `"read-only"`，`argv_rw` 可为 `"read-only"` 或 `"workspace-write"`。它启用沙箱/派单提醒、内层 shell 防嵌套、linked worktree 可写根、写单默认联网与 `--no-net`、独立 CODEX_HOME 和 token 记账；行为按实际执行座位判断。新增 `codex-high` 等别名时，在本地 `seats` 中复制公开 `codex` 座位完整配置（含 argv），保留 `"adapter": "codex"`，再调整 `effort` 等字段；座位名本身不会启用适配器。看起来是 Codex 命令却未声明 adapter 时，doctor 只警告。
 

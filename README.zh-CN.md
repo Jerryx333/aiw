@@ -165,7 +165,7 @@ Linux 尚未测试，已测试 macOS。
 | `aiw off [30m/2h/3d/forever]` / `aiw on` / `aiw status` | 关闭派单提示（默认至本地次日零点）、恢复、查看状态；仍可点名派单 |
 | `aiw rate` | 给派单评分：`aiw rate <run> ok\|fixed\|rework\|discard [--note 文本]`；待评分单见 `aiw rate --pending` |
 | `aiw note` | 保存观察：`aiw note . "检查失败" --expected "检查通过" --evidence "测试输出"` |
-| `aiw sync` | 快进更新 aiw 及已安装的 agent-use、agent-use-adapters；更新规则/钩子需重跑安装 |
+| `aiw sync` | 快进更新 aiw 和已安装的 agent-use 组件；更新规则/钩子需重跑安装 |
 | `aiw gc` | 清理旧归档（默认保留 30 天），先预览：`aiw gc 30 --dry-run` |
 
 超时秒数 `T` 可省略，旧写法仍可显式填写。默认先用座位的 `default_timeout`（可在 `seats.local.json` 中覆盖，须为正整数秒），其次按角色取 write 2400、review 1800、draft 1200。点名座位缺省 1800。连续无动静到 T 提醒、到 2T 停止，累计运行到 4T 触发总上限。停止时保留已有产出，返回 124，并在账本记录 `timeout_reason`（`idle`、`total` 或 `human`）和实际使用的 `timeout_s`。
@@ -179,16 +179,18 @@ aiw 会自动识别执行方进程组及子进程中的 `chrome-use session hand
 
 想用其他订阅、本地或免费模型分担工作？[agent-use](https://github.com/Jerryx333/agent-use) 让终端里能用的模型都按同一种方式接进来，加几行配置即可，不用写代码；某家不可用时按你排的顺序换下一家；每次留存原文和过程记录，结果由主会话核对。
 
-[agent-use-adapters](https://github.com/Jerryx333/agent-use-adapters) 已写好 Codex、Claude Code、OpenCode 适配器。安装时用 `~/.claude/aiw/install.sh --with-agent-use` 一起装好，并把 `opencode` 等 provider 注册进 agent-use；座位需要你自己在本地配置里加。只用内置的 Codex / Claude Code 座位时不需要这两个仓库。
+运行 `~/.claude/aiw/install.sh --with-agent-use` 安装 agent-use，座位在本地配置里添加。确认要启用的 provider 已列在生效的 agent-use 注册表中。
+
+可从[推荐示例](docs/examples/seats.recommended.json)添加 Antigravity 文本座位。先安装官方 `agy` CLI 并登录，再在本地配置里将该座位设为 `disabled: false`。只用于非敏感文本。适配器无法硬关闭 agy 内置工具，检测到工具或子代理调用时会作废本次产物。
 
 ```mermaid
 flowchart LR
     main["主会话：方案与验收"] --> aiw["aiw：座位 / 角色 / 顶替"]
     aiw --> cli["内置 CLI 座位：Codex / Claude Code"]
     aiw --> au["agent-use：provider 调度"]
-    au --> adapters["agent-use-adapters：现成适配器"]
+    au --> adapters["内置 provider 适配器"]
     au --> custom["自定义 CLI 适配器"]
-    adapters --> tools["Codex / Claude Code / OpenCode CLI"]
+    adapters --> tools["Codex / Claude Code / OpenCode / Antigravity CLI"]
     custom --> other["你的 CLI"]
 ```
 

@@ -2144,6 +2144,7 @@ AGENT_USE_REASON = {
     "invalid_accounts": "not_installed",
     "unsupported_options": "not_installed",
     "process_inventory_failed": "not_installed",
+    "platform_unsupported": "not_installed",
     "empty_task": "format",
     "existing_run_mismatch": "format",
     "invalid_effort": "format",
@@ -3395,7 +3396,7 @@ def _doctor() -> int:
             isinstance(cfg, dict) and cfg.get('kind') == 'agent_use'
             and not disabled_seat(name, disabled=disabled_entries)
             for name, cfg in (configured.items() if isinstance(configured, dict) else [])):
-        print('· 想把更多模型（如免费的 OpenCode）接进来，可重跑 install.sh --with-agent-use（会克隆 agent-use 和 agent-use-adapters）。')
+        print('· 想把更多模型（如免费的 OpenCode）接进来，可重跑 install.sh --with-agent-use（会克隆或更新 agent-use，并安装其注册表）。')
     # 配置检查只提示，不参与座位可用性的退出码。
     try:
         from doctor_config import check_config
