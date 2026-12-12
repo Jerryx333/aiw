@@ -61,12 +61,17 @@ def getenv(name, default=None):
 
 
 def agent_use_home() -> Path:
-    """Use the new default, retaining an existing legacy checkout in place."""
+    """Prefer the default installation when it contains the agent entry point."""
     explicit = os.environ.get('AGENT_USE_HOME')
     if explicit:
         return Path(explicit).expanduser()
     default = Path.home() / '.local/share/agent-use'
     legacy = Path.home() / 'code/ai/agent-use'
-    if not (default.exists() or default.is_symlink()) and (legacy.is_dir() or legacy.is_symlink()):
+    if (default / 'scripts/run_agent.py').is_file():
+        return default
+    if legacy.is_dir():
+        return legacy
+    # Preserve a dangling legacy installation path only if the default is absent.
+    if legacy.is_symlink() and not (default.exists() or default.is_symlink()):
         return legacy
     return default
