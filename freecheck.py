@@ -180,7 +180,7 @@ def check():
             seen.add(key)
             result = w.run_seat(seat, 'Reply with exactly: FREECHECK_OK', str(w.HERE), 120, True,
                                 fixed_model=model)
-            if result.get('reason') == 'outside_free_window':
+            if result.get('reason') == 'outside_free_window' and not result.get('disabled_key'):
                 results.append((seat, '不在免费时段，跳过'))
                 continue
             w.ledger({'seat': seat, 'actual': seat, 'kind': result['kind'], 'rc': result['rc'],

@@ -220,6 +220,24 @@ def workbuddy_cn_freecheck_offhours():
 
 
 
+def workbuddy_cn_freecheck_offhours_credits():
+    with tempfile.TemporaryDirectory() as td:
+        t = Path(td); env = free_guard_fixture(t)
+        # FAKE_AU_CREDITS 对所有探测生效，只让 workbuddy-cn 影响退出码。
+        local = t / 'local.json'
+        write_legacy_local(local, {'seats': {name: {'disabled_by_user': 'test-only disabled'}
+                                            for name in legacy_config()['seats'] if name != 'workbuddy-cn'}})
+        env['AIW_CONFIG'] = str(local)
+        env['FAKE_AU_WORKBUDDY-CN'] = 'outside_free_window'
+        env['FAKE_AU_CREDITS'] = '0.5'
+        r = sh([str(REPO / 'bin/aiw'), 'freecheck'], env=env)
+        check(r.returncode == 2, repr(r))
+        check('workbuddy-cn: 收费信号，已停用 workbuddy-cn:free-model-b' in r.stdout, r.stdout)
+        check('不在免费时段，跳过' not in r.stdout, r.stdout)
+        rows = [json.loads(line) for line in (t / 'state/seat-ledger.jsonl').read_text().splitlines()]
+        check(any(row['actual'] == 'workbuddy-cn' and row.get('freecheck') for row in rows), str(rows))
+
+
 def workbuddy_hy4():
     with tempfile.TemporaryDirectory() as td:
         t = Path(td)
@@ -962,6 +980,7 @@ CASES = {case.__name__: case for case in (
     workbuddy_cn_freecheck_not_free_now,
     workbuddy_cn_freecheck_not_free_now_credits,
     workbuddy_cn_freecheck_offhours,
+    workbuddy_cn_freecheck_offhours_credits,
     workbuddy_hy4,
     permodel_disable_rotates,
     permodel_all_disabled_skips_seat,
