@@ -1672,7 +1672,11 @@ PAID_PAT = re.compile(r"\b(?:http|status|code|error)[\s:=]*402\b|\b402\s+payment
 
 
 def candidate_models(cfg):
-    return cfg.get("models", [cfg.get("model", "")])
+    model = cfg.get("model", "")
+    models = cfg.get("models", [model])
+    if model and isinstance(models, list) and model not in models:
+        return [model]
+    return models
 
 
 def available_models(cfg):
@@ -2098,6 +2102,7 @@ AGENT_USE_REASON = {
     # Google 503 容量不足，agent-use 已内部重试；可换家，不熔断。
     "capacity_unavailable": "transient",
     "outside_free_window": "transient", "promotion_expired": "transient",
+    "not_free_now": "transient",
     "free_window_invalid": "unavailable",
     # 模型白名单拒绝属于请求配置错误：不熔断、不自动改派，沿用 format 的 rc=2。
     "model_not_allowed": "format",

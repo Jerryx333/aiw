@@ -189,6 +189,9 @@ def check():
             if result.get('reason') == 'promotion_expired':
                 results.append((seat, '【需关注】免费活动已到期，需复核（free_until）；需更新 agent-use 生效的注册表（agent-use list 可查看路径）或停用该座位'))
                 continue
+            if result.get('reason') == 'not_free_now':
+                results.append((seat, '【需关注】WorkBuddy 当前未把该模型标为 0 倍，已拒绝发请求'))
+                continue
             if result.get('disabled_key'):
                 newly_disabled |= result.get('newly_disabled', False)
                 outcome = '收费信号，已停用 ' + result['disabled_key']

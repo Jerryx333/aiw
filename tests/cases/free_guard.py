@@ -75,6 +75,22 @@ def workbuddy_cn_fallback_models():
 
 
 
+def workbuddy_cn_explicit_model():
+    with tempfile.TemporaryDirectory() as td:
+        t = Path(td); env = free_guard_fixture(t)
+        local = t / 'local.json'
+        write_legacy_local(local, {'seats': {'workbuddy-cn': {
+            'model': 'hy4flash-free', 'models': ['hy4-preview', 'hy3']}}})
+        env['AIW_CONFIG'] = str(local)
+
+        r = permodel_run(t, env, 'workbuddy-cn')
+        check(r.returncode == 0, repr(r))
+        call = json.loads((t / 'calls').read_text().splitlines()[-1])
+        check(call['model'] == ['workbuddy-cn=hy4flash-free']
+              and call['options'] == ['workbuddy-cn.fallback_models='], str(call))
+
+
+
 def workbuddy_cn_offhours_substitute():
     for reason, no_fallback, rc, breaker_kind in (
         ('outside_free_window', False, 0, None),
@@ -127,23 +143,49 @@ def workbuddy_cn_promotion_expired():
 
 
 
+def workbuddy_cn_not_free_now():
+    for no_fallback in (False, True):
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td); env = free_guard_fixture(t)
+            env['FAKE_AU_WORKBUDDY-CN'] = 'not_free_now'
+            prompt = t / 'prompt.md'; prompt.write_text('test')
+            cmd = [str(REPO / 'bin/aiw'), 'workbuddy-cn', str(t), '30', str(prompt), '--ro']
+            r = sh(cmd + (['--no-fallback'] if no_fallback else []), env=env)
+            check(r.returncode == (1 if no_fallback else 0), repr(r))
+            calls = [json.loads(line)['order'] for line in (t / 'calls').read_text().splitlines()]
+            check(calls == (['workbuddy-cn'] if no_fallback else ['workbuddy-cn', 'workbuddy']), str(calls))
+            rows = [json.loads(line) for line in (t / 'state/seat-ledger.jsonl').read_text().splitlines()]
+            check(rows[0]['kind'] == 'transient', str(rows))
+            br = t / 'state/breaker.json'
+            check(not br.exists() or 'workbuddy-cn' not in json.loads(br.read_text()), '未确认 0 倍不应熔断')
+            check(not (t / 'state/disabled.json').exists() and not (t / 'discord').exists(), '未确认 0 倍不应停用或通知')
+
+
 def workbuddy_cn_freecheck_promotion_expired():
+    _check_cn_freecheck_reason('promotion_expired', '【需关注】免费活动已到期，需复核')
+
+
+def workbuddy_cn_freecheck_not_free_now():
+    _check_cn_freecheck_reason('not_free_now', '【需关注】WorkBuddy 当前未把该模型标为 0 倍，已拒绝发请求')
+
+
+def _check_cn_freecheck_reason(reason, hint):
     with tempfile.TemporaryDirectory() as td:
         t = Path(td); env = free_guard_fixture(t)
-        env['FAKE_AU_WORKBUDDY-CN'] = 'promotion_expired'
+        env['FAKE_AU_WORKBUDDY-CN'] = reason
         models = t / 'models.json'
         models.write_text(json.dumps({'data': [{'id': str(i)} for i in range(10)]}))
         env['AIW_ZEN_MODELS_URL'] = models.as_uri()
         r = sh([str(REPO / 'bin/aiw'), 'freecheck'], env=env)
         check(r.returncode == 0, repr(r))
-        check('workbuddy-cn: 【需关注】免费活动已到期，需复核' in r.stdout, r.stdout)
+        check(f'workbuddy-cn: {hint}' in r.stdout, r.stdout)
         check('workbuddy-cn: 不在免费时段，跳过' not in r.stdout, r.stdout)
         rows = [json.loads(line) for line in (t / 'state/seat-ledger.jsonl').read_text().splitlines()]
         cn_rows = [row for row in rows if row['actual'] == 'workbuddy-cn']
         check(len(cn_rows) == 1 and cn_rows[0]['kind'] == 'transient' and cn_rows[0]['freecheck'], str(rows))
         br = t / 'state/breaker.json'
-        check(not br.exists() or 'workbuddy-cn' not in json.loads(br.read_text()), '活动到期不应熔断')
-        check(not (t / 'state/disabled.json').exists() and not (t / 'discord').exists(), '活动到期不应停用或通知')
+        check(not br.exists() or 'workbuddy-cn' not in json.loads(br.read_text()), f'{reason} 不应熔断')
+        check(not (t / 'state/disabled.json').exists() and not (t / 'discord').exists(), f'{reason} 不应停用或通知')
 
 
 
@@ -896,9 +938,12 @@ raise SystemExit(w.main())
 CASES = {case.__name__: case for case in (
     workbuddy_cn_argv,
     workbuddy_cn_fallback_models,
+    workbuddy_cn_explicit_model,
     workbuddy_cn_offhours_substitute,
     workbuddy_cn_promotion_expired,
+    workbuddy_cn_not_free_now,
     workbuddy_cn_freecheck_promotion_expired,
+    workbuddy_cn_freecheck_not_free_now,
     workbuddy_cn_freecheck_offhours,
     workbuddy_hy4,
     permodel_disable_rotates,
