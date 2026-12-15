@@ -169,6 +169,22 @@ def workbuddy_cn_freecheck_not_free_now():
     _check_cn_freecheck_reason('not_free_now', '【需关注】WorkBuddy 当前未把该模型标为 0 倍，已拒绝发请求')
 
 
+def workbuddy_cn_freecheck_not_free_now_credits():
+    with tempfile.TemporaryDirectory() as td:
+        t = Path(td); env = free_guard_fixture(t)
+        # FAKE_AU_CREDITS 对所有探测生效，只让 workbuddy-cn 影响退出码。
+        local = t / 'local.json'
+        write_legacy_local(local, {'seats': {name: {'disabled_by_user': 'test-only disabled'}
+                                            for name in legacy_config()['seats'] if name != 'workbuddy-cn'}})
+        env['AIW_CONFIG'] = str(local)
+        env['FAKE_AU_WORKBUDDY-CN'] = 'not_free_now'
+        env['FAKE_AU_CREDITS'] = '0.5'
+        r = sh([str(REPO / 'bin/aiw'), 'freecheck'], env=env)
+        check(r.returncode == 2, repr(r))
+        check('workbuddy-cn: 收费信号，已停用 workbuddy-cn:free-model-b' in r.stdout, r.stdout)
+        check('已拒绝发请求' not in r.stdout, r.stdout)
+
+
 def _check_cn_freecheck_reason(reason, hint):
     with tempfile.TemporaryDirectory() as td:
         t = Path(td); env = free_guard_fixture(t)
@@ -944,6 +960,7 @@ CASES = {case.__name__: case for case in (
     workbuddy_cn_not_free_now,
     workbuddy_cn_freecheck_promotion_expired,
     workbuddy_cn_freecheck_not_free_now,
+    workbuddy_cn_freecheck_not_free_now_credits,
     workbuddy_cn_freecheck_offhours,
     workbuddy_hy4,
     permodel_disable_rotates,
