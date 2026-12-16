@@ -55,8 +55,11 @@ def agent_use_default_paths():
         verify(default)  # Empty is also unset.
         legacy.mkdir(parents=True)
         verify(legacy)
-        default.mkdir(parents=True)
-        verify(default)  # Both exist; new default wins.
+        (default / 'workbuddy-cn-home').mkdir(parents=True)
+        verify(legacy)  # Login data alone is not an installation.
+        (default / 'scripts').mkdir()
+        (default / 'scripts/run_agent.py').touch()
+        verify(default)  # Both exist and the default has its entry point.
         env['AGENT_USE_HOME'] = '~/explicit/agent-use'
         verify(explicit)  # Explicit paths need not exist.
         env['AGENT_USE_HOME'] = 'relative/agent-use'
@@ -66,7 +69,7 @@ def agent_use_default_paths():
         verify(explicit, t / 'custom-adapters')
         env.pop('AGENT_USE_HOME')
         env.pop('AIW_ADAPTERS_HOME')
-        default.rmdir()
+        shutil.rmtree(default)
         legacy.rmdir()
         target = t / 'installed-core'
         target.mkdir()

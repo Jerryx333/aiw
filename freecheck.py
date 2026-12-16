@@ -180,14 +180,17 @@ def check():
             seen.add(key)
             result = w.run_seat(seat, 'Reply with exactly: FREECHECK_OK', str(w.HERE), 120, True,
                                 fixed_model=model)
-            if result.get('reason') == 'outside_free_window':
+            if result.get('reason') == 'outside_free_window' and not result.get('disabled_key'):
                 results.append((seat, '不在免费时段，跳过'))
                 continue
             w.ledger({'seat': seat, 'actual': seat, 'kind': result['kind'], 'rc': result['rc'],
                       'secs': result['secs'], 'ro': True, 'freecheck': True, 'model': model,
                       'run_dir': result.get('run_dir')})
-            if result.get('reason') == 'promotion_expired':
+            if result.get('reason') == 'promotion_expired' and not result.get('disabled_key'):
                 results.append((seat, '【需关注】免费活动已到期，需复核（free_until）；需更新 agent-use 生效的注册表（agent-use list 可查看路径）或停用该座位'))
+                continue
+            if result.get('reason') == 'not_free_now' and not result.get('disabled_key'):
+                results.append((seat, '【需关注】WorkBuddy 当前未把该模型标为 0 倍，已拒绝发请求'))
                 continue
             if result.get('disabled_key'):
                 newly_disabled |= result.get('newly_disabled', False)
