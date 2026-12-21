@@ -33,6 +33,67 @@ def role_resolve_matrix():
         check('disabled' in w.seat_unavailable('codex'), 'disabled accepted')
 
 
+def runtime_role_chain():
+    import ai_worker as w
+    a, b = 'agent-aa', 'agent-bb'
+    roles = {role: [a, b, a] for role in ('write', 'review', 'draft')}
+    table = {'capabilities': ['agent-runtime-v1'], 'roles': {'claude': roles},
+             'seats': {a: dict(w.SEATS['seats']['codex'], disabled=True), b: w.SEATS['seats']['codex']},
+             'fallback': {a: [], b: []}, 'main_exclude': {}}
+    with patch.object(w, 'SEATS', table), patch.dict(os.environ, AIW_MAIN='claude'), \
+         patch.object(w, 'seat_unavailable', side_effect=AssertionError('提前检查可用性')):
+        for role in roles:
+            check(w.dispatch_chain(role, set()) == (a, role, [a, b]), role)
+            check(w.dispatch_chain(role, {'--no-fallback'}) == (a, role, [a]), role)
+        check(w.dispatch_chain('review', set(), [b, a])[2] == [b, a], '显式链被覆盖')
+        check(w.dispatch_chain(a, set())[2] == [a], '点名座位被展开为角色链')
+        table['main_exclude']['claude'] = [a]
+        check(w.dispatch_chain('review', set()) == (b, 'review', [b]), '未过滤 main_exclude')
+        table['main_exclude']['claude'].append(b)
+        try:
+            w.dispatch_chain('review', set())
+            check(False, '所有候选均被排除')
+        except w.RoleError as exc:
+            check('角色 review 无可用座位' in str(exc) and 'main_exclude' in str(exc), str(exc))
+        os.environ['AIW_MAIN'] = 'codex'
+        try:
+            w.dispatch_chain('write', set())
+            check(False, '空的 Codex write 被接受')
+        except w.RoleError as exc:
+            check('Codex 主会话改文件请自己做' in str(exc), str(exc))
+
+
+def runtime_review_dispatch():
+    import hashlib
+    from seats_config import load_public
+    seats = load_public()['seats']
+    a, b = 'agent-aa', 'agent-bb'
+    for override, flags, expected in (
+        ({}, [], [(a, 'ok')]),
+        ({'disabled': True}, [], [(a, 'skipped_disabled'), (b, 'ok')]),
+        ({'disabled_by_user': '测试'}, [], [(a, 'skipped_disabled'), (b, 'ok')]),
+        ({'disabled': True}, ['--no-fallback'], [(a, 'skipped_disabled')]),
+        ({'bin': '/missing/codex'}, [], [(a, 'not_installed'), (b, 'ok')]),
+    ):
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            table = {'capabilities': ['agent-runtime-v1'], 'roles': {'claude': {'review': [a, b]}},
+                     'seats': {a: dict(seats['codex'], **override), b: seats['claude']},
+                     'fallback': {a: [], b: []}, 'self_seats': {}, 'substitute_limit': {},
+                     'panel_default': [], 'panel_free': []}
+            table['version'] = hashlib.sha256(json.dumps(
+                table, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+            local = t / 'runtime.json'
+            local.write_text(json.dumps(table))
+            cmd, env, _ = worker_call(t, AIW_CONFIG=str(local), AIW_STATE=str(t / 'state'),
+                                     AIW_MAIN='claude', AIW_NO_FORWARD='1')
+            cmd[2] = 'review'
+            r = sh(cmd + ['--no-findings', *flags], env=env)
+            check(r.returncode == (1 if flags else 0), r.stdout + r.stderr)
+            rows = [json.loads(line) for line in (t / 'state/seat-ledger.jsonl').read_text().splitlines()]
+            check([(row['actual'], row['kind']) for row in rows] == expected, (expected, rows))
+
+
 def role_write_skips_readonly():
     with tempfile.TemporaryDirectory() as td:
         t = Path(td); local = t / 'local.json'
@@ -418,7 +479,8 @@ def generated_force_mode_never_widens():
         check(run.call_args.args[4] is True and run.call_args.kwargs['text'] is True, str(run.call_args))
 
 
-CASES = {f.__name__: f for f in (role_resolve_matrix, role_write_skips_readonly, role_name_conflict, builtin_commands_match_dispatch, role_review_forces_ro,
+CASES = {f.__name__: f for f in (role_resolve_matrix, runtime_role_chain, runtime_review_dispatch,
+    role_write_skips_readonly, role_name_conflict, builtin_commands_match_dispatch, role_review_forces_ro,
     role_write_codex_main_refused, role_doctor_mapping, claude_write_argv, claude_sandbox_recipes, claude_model_opus,
     route_role_seats, panel_skips_unavailable, panel_single_family_hint, map_default_role, role_text_seat_write_hint, role_ro_argv_enforced, seat_disabled_everywhere, seat_skipped_by_caller,
     legacy_local_config_roles, panel_explicit_unavailable, role_preselect_readonly)}

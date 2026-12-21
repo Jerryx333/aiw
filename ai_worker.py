@@ -254,20 +254,37 @@ def role_candidates(role):
     return SEATS.get('roles', {}).get(main_agent() or 'default', {}).get(role, [])
 
 
-def resolve_role(role, *, readonly=True):
+def role_choices(role, *, first_available):
+    """普通预选只取首个可用座位；运行表派单保留策略允许的整条链。"""
     candidates = role_candidates(role)
     if role == 'write' and main_agent() == 'codex' and not candidates:
         raise RoleError('Codex 主会话改文件请自己做')
     reasons = []
-    snapshot = selection_snapshot()
+    choices = []
+    snapshot = selection_snapshot() if first_available else None
     for seat in candidates:
-        reason = role_candidate_reason(role, seat) or seat_unavailable(seat, snapshot=snapshot)
+        reason = role_candidate_reason(role, seat)
+        if reason is None and first_available:
+            reason = seat_unavailable(seat, snapshot=snapshot)
         if reason is None:
-            return seat
+            choices.append(seat)
+            if first_available:
+                break
+            continue
         reasons.append(f'{seat}: {reason}')
         print(f'[ai-worker] 角色 {role} 跳过 {seat}: {reason}', file=sys.stderr)
+    if choices:
+        return choices
     raise RoleError(f'角色 {role} 无可用座位：' + ('；'.join(reasons) or '候选列表为空')
                     + '；单家安装可接入 agent-use 文本座位')
+
+
+def resolve_role(role, *, readonly=True):
+    return role_choices(role, first_available=True)[0]
+
+
+def uses_runtime_role_chain(role):
+    return role is not None and 'agent-runtime-v1' in SEATS.get('capabilities', [])
 
 
 def runs_local_only(seat) -> bool:
@@ -282,11 +299,14 @@ def dispatch_chain(seat, flags, explicit=None):
         if role is None and (not explicit or explicit[0] != seat):
             raise RoleError('显式备用链首项必须与点名座位一致；没有执行')
         chain = explicit
+    elif uses_runtime_role_chain(role):
+        chain = role_choices(role, first_available=False)
     else:
         if role:
             seat = resolve_role(role)
-            print(f"[ai-worker] 角色 {role} → 座位 {seat}", file=sys.stderr)
         chain = [seat] + SEATS['fallback'].get(seat, [])
+    if role and explicit is None:
+        print(f"[ai-worker] 角色 {role} → 座位 {chain[0]}", file=sys.stderr)
     chain = list(dict.fromkeys(chain))
     if '--no-fallback' in flags:
         chain = chain[:1]
@@ -1929,7 +1949,7 @@ def breaker_open(seat: str, *, breakers=None) -> str | None:
 
 def _trip_locked(seat: str, reason: str) -> None:
     """写熔断状态；调用者必须已持有 state_lock。"""
-    minutes = SEATS["breaker"].get(f"{reason}_minutes", 15)
+    minutes = SEATS.get("breaker", {}).get(f"{reason}_minutes", 15)
     b = load_json(BREAKER, {})
     b[seat] = {"reason": reason, "until": time.time() + minutes * 60, "since": now()}
     save_json(BREAKER, b)
@@ -4194,7 +4214,7 @@ def _dispatch(inflight: Path | None, attempt: dict, *, before_execute=None, stac
         print(f"[ai-worker] {excluded}", file=sys.stderr)
         return 64
     reason = SEATS["seats"].get(seat, {}).get("disabled_by_user")
-    if reason and explicit_chain is None:
+    if reason and explicit_chain is None and not uses_runtime_role_chain(role):
         print_disabled(seat, {"disabled_by_user": reason})
         return 1
     text = "--text" in flags
